@@ -22,6 +22,8 @@ worker (or the workflow) owns.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import func, text, update
 from sqlalchemy.orm import Session
 
@@ -134,6 +136,44 @@ def fail(
             lease_until=None,
             error=_trim(error),
             finished_at=func.now(),
+        )
+        .returning(Task.id)
+        .execution_options(synchronize_session=False)
+    )
+    return session.execute(stmt).scalar_one_or_none() is not None
+
+
+#: Written to ``error`` for a rate-limit wait. It is *not* a task failure.
+RATE_LIMIT_ERROR = "model provider rate limited"
+
+
+def rate_limit(session: Session, task: Task, until: datetime) -> bool:
+    """Park ``task`` until ``until`` because the model supplier said 429.
+
+    A rate limit is **not a task failure** (design §6.7): this path must not
+    call :func:`fail`. It leaves ``attempts`` untouched — the retry budget is
+    for failures, not for the supplier being busy — and returns the task to
+    the claimable state by (re)using ``lease_until`` as the wait, exactly the
+    mechanism retry backoff uses. ``rate_limited_until`` records why the wait
+    exists. The caller sets the event's status; this is only the task row.
+
+    Fenced on ``processing`` + owner like the rest of this module, and does
+    not commit: the worker owns the transaction.
+    """
+    stmt = (
+        update(Task)
+        .where(
+            Task.id == task.id,
+            Task.status == "processing",
+            Task.worker_id == claimed_owner(task),
+        )
+        .values(
+            status="retrying",
+            worker_id=None,
+            lease_until=until,
+            rate_limited_until=until,
+            error=RATE_LIMIT_ERROR,
+            finished_at=None,
         )
         .returning(Task.id)
         .execution_options(synchronize_session=False)
