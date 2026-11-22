@@ -25,8 +25,12 @@ policy inside Redis — belongs to the queue implementation, not here.
 Transaction scope: ``run_once`` owns its transaction and commits it at the
 end of every round. That is what releases the row locks (so a crashed or
 slow relay cannot block others) and what makes the per-row bookkeeping
-durable. Call it with a session dedicated to the relay, not a request
-session that still holds uncommitted work.
+durable. Because the commit is unconditional, ``run_once`` **refuses** a
+session that already has an active transaction: committing someone else's
+in-flight work (a request's events, a not-yet-committed task) would be
+silent data corruption. Give it a fresh, relay-dedicated session — call
+``session.commit()`` (or use a new ``SessionLocal()``) first. The guard
+raises ``RuntimeError`` before any row is claimed or published.
 
 Delivery is at-least-once, not exactly-once: if the process dies between
 ``publish`` and ``commit`` the row will be published again. Workers must
@@ -85,9 +89,23 @@ def run_once(session: Session, queue: Queue) -> int:
 
     Commits its own transaction (see module docstring). A publish failure on
     one row does not stop the rest of the batch.
+
+    Raises ``RuntimeError`` if ``session`` already has an active transaction:
+    this function commits unconditionally, and doing so would also commit
+    whatever the caller had in flight.
     """
+    if session.in_transaction():
+        raise RuntimeError(
+            "relay.run_once() commits the session it is given, so it refuses "
+            "a session with an active transaction: commit first or pass a "
+            "fresh relay-dedicated session (e.g. SessionLocal())."
+        )
+
     rows = _claim_batch(session)
     published = 0
+    # Log lines are emitted only after the commit, from plain values captured
+    # here, so no message can describe state the database did not persist.
+    failures: list[tuple[int, int, str, bool]] = []  # id, attempts, error, parked
 
     for row in rows:
         try:
@@ -95,29 +113,38 @@ def run_once(session: Session, queue: Queue) -> int:
         except Exception as exc:  # queue down, connection lost, …
             row.attempts += 1
             row.last_error = f"{type(exc).__name__}: {exc}"[:_MAX_ERROR_CHARS]
-            if row.attempts >= MAX_ATTEMPTS:
-                # Parked: no longer selected, but still visible in the table
-                # and reported by stuck_count().
-                logger.warning(
-                    "outbox row %s hit retry cap (%d attempts); left unsent "
-                    "for an operator: %s",
-                    row.id,
-                    row.attempts,
-                    row.last_error,
-                )
-            else:
-                logger.info(
-                    "outbox row %s publish failed (attempt %d/%d): %s",
-                    row.id,
-                    row.attempts,
-                    MAX_ATTEMPTS,
-                    row.last_error,
-                )
+            failures.append(
+                (row.id, row.attempts, row.last_error, row.attempts >= MAX_ATTEMPTS)
+            )
         else:
             row.sent_at = datetime.now(timezone.utc)
+            # ``attempts`` stays as history; the stale error text must not.
+            row.last_error = None
             published += 1
 
     session.commit()
+
+    for row_id, attempts, last_error, parked in failures:
+        if parked:
+            # Parked: no longer selected, but still visible in the table and
+            # reported by stuck_count(). Logged after commit: the database
+            # really does hold attempts >= MAX_ATTEMPTS now.
+            logger.warning(
+                "outbox row %s hit retry cap (%d attempts); left unsent for "
+                "an operator: %s",
+                row_id,
+                attempts,
+                last_error,
+            )
+        else:
+            logger.info(
+                "outbox row %s publish failed (attempt %d/%d): %s",
+                row_id,
+                attempts,
+                MAX_ATTEMPTS,
+                last_error,
+            )
+
     return published
 
 
