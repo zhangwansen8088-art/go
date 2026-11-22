@@ -148,3 +148,80 @@ def test_duplicate_line_inside_one_file_counts_as_skipped(client, source):
     body = GENERIC_BODY + GENERIC_BODY
     resp = _post(client, body, source.id)
     assert resp.json() == {"imported": 1, "skipped": 1}
+
+
+def test_bracketed_line_inside_wechat_body_stays_in_one_event(client, source):
+    """Regression: the format is decided per file, so a `[ts] sender: text`
+    line pasted inside a WeChat message is body text, not a new event."""
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models.event import Event
+
+    body = (
+        "2024-01-02 09:00:00 李四\n"
+        "你看这段:\n"
+        "[2024-01-01 10:00] 张三: 你好\n"
+        "就这样\n"
+    )
+    resp = _post(client, body, source.id)
+    assert resp.json() == {"imported": 1, "skipped": 0}
+
+    with SessionLocal() as session:
+        event = session.execute(select(Event)).scalar_one()
+
+    assert event.sender == "李四"
+    assert event.content == "你看这段:\n[2024-01-01 10:00] 张三: 你好\n就这样"
+
+
+def test_blank_lines_inside_wechat_body_match_mem_persona(client, source):
+    """mem-persona drops blank lines before joining a body; the hash must
+    diverge identically on both sides, so we pin the same behaviour."""
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models.event import Event
+
+    body = "2024-01-02 09:00:00 李四\n第一行\n\n第二行\n"
+    resp = _post(client, body, source.id)
+    assert resp.json() == {"imported": 1, "skipped": 0}
+
+    with SessionLocal() as session:
+        event = session.execute(select(Event)).scalar_one()
+
+    assert event.content == "第一行\n第二行"
+
+
+def test_concurrent_race_fallback_reports_exact_counts(client, source, monkeypatch):
+    """Force the IntegrityError -> per-row-savepoint branch: pre-insert one
+    row, make the pre-filter SELECT see nothing, then import both rows."""
+    from app.api import events as events_api
+    from app.db import SessionLocal
+    from app.imports.text_export import parse_text
+    from app.models.event import Event
+
+    body = "[2024-01-01 10:00] 张三: 你好\n[2024-01-01 10:01] 李四: 在吗\n"
+    first = parse_text(body, source.id)[0]
+    with SessionLocal() as session:
+        session.add(
+            Event(
+                user_id=source.user_id,
+                source_id=source.id,
+                external_id=first.external_id,
+                happened_at=first.happened_at,
+                sender=first.sender,
+                content=first.content,
+            )
+        )
+        session.commit()
+
+    monkeypatch.setattr(
+        events_api, "_existing_external_ids", lambda *args, **kwargs: set()
+    )
+    resp = _post(client, body, source.id)
+    assert resp.json() == {"imported": 1, "skipped": 1}
+
+    # The rolled-back session must not poison later requests.
+    monkeypatch.undo()
+    again = _post(client, body, source.id)
+    assert again.json() == {"imported": 0, "skipped": 2}

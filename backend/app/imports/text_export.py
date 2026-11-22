@@ -1,6 +1,6 @@
 """Parse exported chat text files into importable events.
 
-Two line formats are supported, matching mem-persona's corpus readers:
+Two formats are supported, matching mem-persona's corpus readers:
 
 * WeChat export txt::
 
@@ -17,8 +17,14 @@ Two line formats are supported, matching mem-persona's corpus readers:
 
   One message per line.
 
-The two formats may be mixed in one file: a line is classified on its own,
-and an open WeChat block is flushed before a generic line is read.
+The format is decided **once per file** from the first non-blank line, the
+same way mem-persona's ``looks_like_wechat`` decides. This is deliberate: a
+WeChat message body may contain bracketed lines or pasted header-shaped
+text, and per-line detection would tear one message into several events.
+Once a file is treated as WeChat, only a WeChat header starts a new message;
+every other non-blank line, bracketed included, is body. Blank lines are
+dropped before a WeChat body is joined — exactly what mem-persona's WeChat
+reader does, so both sides hash the same export to the same ``external_id``.
 
 ``external_id`` is ``sha256(f"{happened_at.isoformat()}|{sender}|{content}")[:32]``
 (see the Task 2 brief). It is the sole basis for import idempotency; the
@@ -34,6 +40,13 @@ from datetime import datetime, timezone
 
 # WeChat style header: `YYYY-MM-DD HH:MM:SS nickname`, body on following lines.
 _WECHAT_HEADER = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(\S.*)$")
+
+# Header-shaped but not the strict form. mem-persona flags the line as broken
+# and skips it plus the lines that follow it until the next strict header;
+# we do the same so both sides produce identical message bodies.
+_WECHAT_HEADER_LOOSE = re.compile(
+    r"^(\d{1,4}-\d{1,2}(?:-\d{1,2})? \d{1,2}:\d{2}(?::\d{2})?)\s+(\S.*)$"
+)
 
 # Generic style line: `[YYYY-MM-DD HH:MM] nickname: body`.
 _GENERIC_LINE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\]\s*([^:]+):\s*(.*)$")
@@ -66,6 +79,92 @@ def external_id_for(happened_at: datetime, sender: str, content: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
+def _make_event(happened_at: datetime, sender: str, text: str) -> ParsedEvent:
+    return ParsedEvent(
+        external_id=external_id_for(happened_at, sender, text),
+        happened_at=happened_at,
+        sender=sender,
+        content=text,
+    )
+
+
+def _parse_wechat(lines: list[str]) -> list[ParsedEvent]:
+    events: list[ParsedEvent] = []
+    block_at: datetime | None = None
+    block_sender: str = ""
+    block_lines: list[str] = []
+    broken = False  # inside a line that looked like a header but was invalid
+
+    def flush() -> None:
+        nonlocal block_at, block_sender, block_lines
+        if block_at is not None:
+            events.append(
+                _make_event(block_at, block_sender, "\n".join(block_lines))
+            )
+        block_at, block_sender, block_lines = None, "", []
+
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        if not line.strip():
+            # mem-persona drops blank lines before joining a WeChat body;
+            # matching it keeps the content (and therefore the hash) identical.
+            continue
+
+        header = _WECHAT_HEADER.match(line)
+        if header:
+            flush()
+            stamp, sender = header.groups()
+            try:
+                happened_at = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                # A header-shaped line with an impossible timestamp: like
+                # mem-persona, drop it and its follow-up lines.
+                broken = True
+                continue
+            block_at = happened_at.replace(tzinfo=timezone.utc)
+            block_sender = sender.strip()
+            broken = False
+            continue
+
+        if broken:
+            continue
+
+        if _WECHAT_HEADER_LOOSE.match(line):
+            # Header-shaped but malformed timestamp: mem-persona drops this
+            # line and everything after it until the next strict header.
+            flush()
+            broken = True
+            continue
+
+        if block_at is not None:
+            block_lines.append(line)
+
+    flush()
+    return events
+
+
+def _parse_generic(lines: list[str]) -> list[ParsedEvent]:
+    events: list[ParsedEvent] = []
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        if not line.strip():
+            continue
+        match = _GENERIC_LINE.match(line)
+        if not match:
+            continue
+        stamp, sender, text = match.groups()
+        try:
+            happened_at = datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        events.append(
+            _make_event(
+                happened_at.replace(tzinfo=timezone.utc), sender.strip(), text
+            )
+        )
+    return events
+
+
 def parse_text(content: str, source_id: int) -> list[ParsedEvent]:
     """Parse exported chat text into events.
 
@@ -75,60 +174,10 @@ def parse_text(content: str, source_id: int) -> list[ParsedEvent]:
     """
     del source_id  # uniqueness scope lives in the DB constraint
 
-    events: list[ParsedEvent] = []
-    block_at: datetime | None = None
-    block_sender: str = ""
-    block_lines: list[str] = []
-
-    def flush() -> None:
-        nonlocal block_at, block_sender, block_lines
-        if block_at is not None:
-            text = "\n".join(block_lines)
-            events.append(
-                ParsedEvent(
-                    external_id=external_id_for(block_at, block_sender, text),
-                    happened_at=block_at,
-                    sender=block_sender,
-                    content=text,
-                )
-            )
-        block_at, block_sender, block_lines = None, "", []
-
-    for raw_line in content.splitlines():
-        line = raw_line.rstrip()
-        if not line.strip():
-            continue
-
-        generic = _GENERIC_LINE.match(line)
-        if generic:
-            flush()
-            stamp, sender, text = generic.groups()
-            happened_at = datetime.strptime(stamp, "%Y-%m-%d %H:%M").replace(
-                tzinfo=timezone.utc
-            )
-            sender = sender.strip()
-            events.append(
-                ParsedEvent(
-                    external_id=external_id_for(happened_at, sender, text),
-                    happened_at=happened_at,
-                    sender=sender,
-                    content=text,
-                )
-            )
-            continue
-
-        header = _WECHAT_HEADER.match(line)
-        if header:
-            flush()
-            stamp, sender = header.groups()
-            block_at = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(
-                tzinfo=timezone.utc
-            )
-            block_sender = sender.strip()
-            continue
-
-        if block_at is not None:
-            block_lines.append(line)
-
-    flush()
-    return events
+    lines = content.splitlines()
+    first = next((line.rstrip() for line in lines if line.strip()), None)
+    if first is None:
+        return []
+    if _WECHAT_HEADER.match(first):
+        return _parse_wechat(lines)
+    return _parse_generic(lines)

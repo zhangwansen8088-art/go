@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db import SessionLocal
+from app.db import get_session
 from app.imports.text_export import ParsedEvent, decode_text, parse_text
 from app.models.event import Event
 from app.models.source import DataSource
@@ -21,14 +21,6 @@ from app.models.source import DataSource
 router = APIRouter(prefix="/api/events", tags=["events"])
 
 MAX_IMPORT_BYTES = 5 * 1024 * 1024  # design §6: one file, 5 MB
-
-
-def get_session():
-    session = SessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
 
 
 def _to_event(source: DataSource, parsed: ParsedEvent) -> Event:
@@ -39,6 +31,22 @@ def _to_event(source: DataSource, parsed: ParsedEvent) -> Event:
         happened_at=parsed.happened_at,
         sender=parsed.sender,
         content=parsed.content,
+    )
+
+
+def _existing_external_ids(
+    session: Session, source_id: int, candidate_ids: set[str]
+) -> set[str | None]:
+    """The subset of ``candidate_ids`` this source already has."""
+    if not candidate_ids:
+        return set()
+    return set(
+        session.execute(
+            select(Event.external_id).where(
+                Event.source_id == source_id,
+                Event.external_id.in_(candidate_ids),
+            )
+        ).scalars()
     )
 
 
@@ -76,16 +84,7 @@ def import_events(
     # is a single SELECT plus no writes. A duplicate inside the same file is
     # caught by `seen` as well.
     candidate_ids = {item.external_id for item in parsed}
-    existing: set[str | None] = set()
-    if candidate_ids:
-        existing = set(
-            session.execute(
-                select(Event.external_id).where(
-                    Event.source_id == source_id,
-                    Event.external_id.in_(candidate_ids),
-                )
-            ).scalars()
-        )
+    existing = _existing_external_ids(session, source_id, candidate_ids)
 
     candidates: list[ParsedEvent] = []
     seen: set[str | None] = set(existing)
