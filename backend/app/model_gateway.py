@@ -55,6 +55,11 @@ MAX_TOKENS_ENV = "MEM_LLM_MAX_TOKENS"
 #: Used when a 429 carries no usable ``Retry-After`` header.
 DEFAULT_RETRY_AFTER = 60.0
 
+#: Ceiling for any retry wait. A supplier can send ``Retry-After: inf`` or a
+#: far-future HTTP-date; handing that to ``now + timedelta(seconds=...)``
+#: overflows. One hour is long enough to respect a real limit.
+MAX_RETRY_AFTER = 3600.0
+
 #: Connection/read timeout for a single completion. Model calls are slow but
 #: bounded; a hung request must surface as a retryable error, not hang a
 #: worker forever.
@@ -75,19 +80,26 @@ class ModelResult:
 class GatewayError(RuntimeError):
     """A retryable model-call failure (5xx, timeout, transport error).
 
-    The worker's default response — retry with backoff — is correct for this
-    class, so it deliberately does **not** derive from
-    :class:`PermanentTaskError`.
+    ``retryable`` and ``rate_limited`` are attributes rather than a subclass
+    hierarchy the caller must order correctly: the worker branches on
+    ``getattr(exc, "retryable", True)``, so a newly added exception that
+    forgets to set them still gets the safe (retry) default.
     """
+
+    retryable = True
+    rate_limited = False
 
 
 class PermanentTaskError(RuntimeError):
     """A failure retrying cannot fix; the task must be failed immediately.
 
     Raised for non-429 4xx responses here, and by workflow code for malformed
-    payloads or schema errors. Task 7 inspects this type and calls
+    payloads or schema errors. Task 7 inspects ``retryable`` and calls
     ``finish.fail(..., retryable=False)``.
     """
+
+    retryable = False
+    rate_limited = False
 
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
@@ -98,8 +110,13 @@ class RateLimited(GatewayError):
     """The supplier returned 429; retry after ``retry_after`` seconds.
 
     Not a task failure: the caller should set ``rate_limited_until`` on the
-    task and leave ``attempts`` untouched.
+    task and leave ``attempts`` untouched. ``retryable = False`` keeps a
+    generic ``except GatewayError`` from recording it as a task failure;
+    ``rate_limited = True`` tells the caller to use the rate-limit path.
     """
+
+    retryable = False
+    rate_limited = True
 
     def __init__(self, retry_after: float) -> None:
         super().__init__(f"model provider rate limited; retry after {retry_after}s")
@@ -107,14 +124,32 @@ class RateLimited(GatewayError):
 
 
 class EmptyCompletion(GatewayError):
-    """The provider returned an empty (or whitespace-only) ``content``."""
+    """The provider returned an empty (or whitespace-only) ``content``.
+
+    Transient: the same prompt can succeed on a later attempt.
+    """
+
+    retryable = True
+    rate_limited = False
+
+
+def _clamp_retry_after(seconds: float) -> float:
+    """Bound a wait to ``[0, MAX_RETRY_AFTER]``.
+
+    ``inf`` and ``nan`` (both parseable via ``float()``) must not escape: a
+    caller doing ``now + timedelta(seconds=inf)`` would overflow.
+    """
+    if seconds != seconds:  # NaN
+        return DEFAULT_RETRY_AFTER
+    return min(max(0.0, seconds), MAX_RETRY_AFTER)
 
 
 def _parse_retry_after(raw: str | None) -> float:
     """Seconds to wait from a ``Retry-After`` value.
 
     Accepts the two forms RFC 9110 allows: delay-seconds and an HTTP-date.
-    Anything unparseable falls back to :data:`DEFAULT_RETRY_AFTER`.
+    Anything unparseable falls back to :data:`DEFAULT_RETRY_AFTER`, and the
+    result is clamped to :data:`MAX_RETRY_AFTER`.
     """
     if raw is None:
         return DEFAULT_RETRY_AFTER
@@ -122,7 +157,7 @@ def _parse_retry_after(raw: str | None) -> float:
     if not raw:
         return DEFAULT_RETRY_AFTER
     try:
-        return max(0.0, float(raw))
+        return _clamp_retry_after(float(raw))
     except ValueError:
         pass
     try:
@@ -133,7 +168,9 @@ def _parse_retry_after(raw: str | None) -> float:
         return DEFAULT_RETRY_AFTER
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    return _clamp_retry_after(
+        (when - datetime.now(timezone.utc)).total_seconds()
+    )
 
 
 def _extract_content(message: dict[str, Any]) -> str:

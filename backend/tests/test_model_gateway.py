@@ -234,12 +234,63 @@ def test_never_logs_api_key_prompt_or_response_body(
     assert "input_tokens" in text or "tokens" in text
 
 
+def _assert_no_leak(caplog, exc_text=""):
+    """The key and the error-body marker must never reach the log."""
+    text = caplog.text
+    assert API_KEY not in text
+    assert "sk-" not in text
+    assert CONTENT_MARKER not in text
+    # And the exception we hand the caller must not echo the body either.
+    assert CONTENT_MARKER not in exc_text
+
+
+def test_error_paths_never_log_api_key_or_response_body(caplog):
+    """A careless ``logger.error("... body=%s", response.text)`` would pass
+    the success-only test; pin every failure path too."""
+    caplog.set_level(logging.DEBUG)
+
+    def returning(status, headers=None):
+        def handler(request):
+            return httpx.Response(
+                status,
+                headers=headers or {},
+                json={"error": CONTENT_MARKER},
+            )
+
+        return make_gateway(handler)
+
+    with pytest.raises(model_gateway.RateLimited) as e:
+        returning(429).generate(SYSTEM_MARKER, USER_MARKER)
+    _assert_no_leak(caplog, str(e.value))
+
+    with pytest.raises(model_gateway.PermanentTaskError) as e:
+        returning(400).generate(SYSTEM_MARKER, USER_MARKER)
+    _assert_no_leak(caplog, str(e.value))
+
+    with pytest.raises(model_gateway.GatewayError) as e:
+        returning(503).generate(SYSTEM_MARKER, USER_MARKER)
+    _assert_no_leak(caplog, str(e.value))
+
+    def transport_failure(request):
+        raise httpx.ConnectError(
+            f"connection refused ({CONTENT_MARKER})", request=request
+        )
+
+    with pytest.raises(model_gateway.GatewayError) as e:
+        make_gateway(transport_failure).generate(SYSTEM_MARKER, USER_MARKER)
+    # The gateway logs only the exception *type* and re-raises a message that
+    # carries the type, not the transport exception's text.
+    _assert_no_leak(caplog, str(e.value))
+
+
 def test_logs_accounting_metrics(gateway_with_fake_http, caplog):
     caplog.set_level(logging.DEBUG)
     gateway_with_fake_http.generate("sys", "user")
     text = caplog.text
     assert "test-model-2026" in text
-    assert "11" in text and "7" in text
+    # Exact rendered fields, not bare digits that any timestamp could match.
+    assert "input_tokens=11" in text
+    assert "output_tokens=7" in text
 
 
 def test_non_429_4xx_raises_permanent_task_error():
@@ -270,8 +321,61 @@ def test_transport_error_is_retryable_gateway_error():
     assert not isinstance(e.value, model_gateway.PermanentTaskError)
 
 
-def test_permanent_task_error_is_importable_and_an_exception():
-    assert issubclass(model_gateway.PermanentTaskError, Exception)
+def test_permanent_task_error_is_not_retryable():
+    """Behaviour, not just existence: the worker branches on these flags."""
+    exc = model_gateway.PermanentTaskError("bad payload", status_code=422)
+    assert exc.retryable is False
+    assert exc.rate_limited is False
+    assert exc.status_code == 422
+
+
+def test_exception_retry_attributes_are_explicit():
+    """Every exception carries ``retryable``/``rate_limited`` so Task 7 can
+    branch on data instead of on ``except`` ordering. A subclass that forgets
+    to set them would fall back to the safe retryable default. ``hasattr``
+    rather than plain attribute access makes a missing flag a failure here,
+    at the definition site, instead of at the worker."""
+    expected = [
+        (model_gateway.GatewayError, True, False),
+        (model_gateway.EmptyCompletion, True, False),
+        (model_gateway.PermanentTaskError, False, False),
+        (model_gateway.RateLimited, False, True),
+    ]
+    for exc_type, retryable, rate_limited in expected:
+        assert hasattr(exc_type, "retryable"), exc_type.__name__
+        assert hasattr(exc_type, "rate_limited"), exc_type.__name__
+        assert exc_type.retryable is retryable, exc_type.__name__
+        assert exc_type.rate_limited is rate_limited, exc_type.__name__
+
+
+def test_missing_usage_reports_zero_tokens():
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "model": "test-model",
+                "choices": [
+                    {"message": {"role": "assistant", "content": CONTENT_MARKER}}
+                ],
+                # No "usage" key at all.
+            },
+        )
+
+    result = make_gateway(handler).generate("s", "u")
+    assert result.input_tokens == 0
+    assert result.output_tokens == 0
+
+
+@pytest.mark.parametrize("raw", ["inf", "999999", "-5", "nan"])
+def test_retry_after_is_clamped(raw):
+    def handler(request):
+        return httpx.Response(
+            429, headers={"Retry-After": raw}, json={"error": "rate limited"}
+        )
+
+    with pytest.raises(model_gateway.RateLimited) as e:
+        make_gateway(handler).generate("s", "u")
+    assert 0 <= e.value.retry_after <= model_gateway.MAX_RETRY_AFTER
 
 
 def test_module_level_generate_uses_configured_gateway(monkeypatch):
