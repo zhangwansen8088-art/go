@@ -225,3 +225,32 @@ def test_concurrent_race_fallback_reports_exact_counts(client, source, monkeypat
     monkeypatch.undo()
     again = _post(client, body, source.id)
     assert again.json() == {"imported": 0, "skipped": 2}
+
+
+def test_unrecognized_file_is_422_not_a_silent_empty_import(client, source):
+    """A preamble line routes the file to the generic parser; when nothing
+    parses, the caller must see 422 instead of {imported: 0}."""
+    body = (
+        "以下是导出的聊天记录\n"
+        "2024-01-02 09:00:00 李四\n"
+        "你好\n"
+        "2024-01-02 09:01:00 王五\n"
+        "在吗\n"
+    )
+    resp = _post(client, body, source.id)
+    assert resp.status_code == 422
+    assert "第一个非空行" in resp.json()["detail"]
+
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models.event import Event
+
+    with SessionLocal() as session:
+        assert session.execute(select(func.count()).select_from(Event)).scalar_one() == 0
+
+
+def test_blank_only_file_still_succeeds_as_noop(client, source):
+    resp = _post(client, "\n\n  \n", source.id)
+    assert resp.status_code == 200
+    assert resp.json() == {"imported": 0, "skipped": 0}

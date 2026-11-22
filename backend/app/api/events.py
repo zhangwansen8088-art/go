@@ -79,6 +79,15 @@ def import_events(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     parsed = parse_text(text, source_id)
+    if not parsed and text.strip():
+        # Never let a mis-exported file look like a successful empty import.
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "文件未被识别为已知格式：第一个非空行必须形如 "
+                "'YYYY-MM-DD HH:MM:SS 昵称' 或 '[YYYY-MM-DD HH:MM] 昵称: 正文'"
+            ),
+        )
 
     # Pre-filter against what the source already has, so a normal re-import
     # is a single SELECT plus no writes. A duplicate inside the same file is
