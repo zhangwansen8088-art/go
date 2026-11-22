@@ -5,8 +5,17 @@ Resolution order:
 
 1. ``TEST_DATABASE_URL`` env var — use that database;
 2. otherwise start a throwaway ``postgres:16-alpine`` testcontainer;
-3. if Docker is unreachable, skip with an explicit message. We never
-   substitute SQLite.
+3. if neither is available: skip on a local machine, but FAIL when ``CI``
+   is set — a green CI run must never mean "zero schema assertions ran".
+   We never substitute SQLite.
+
+Local Docker note: this project never mutates the process environment for
+testcontainers. If your daemon cannot start testcontainers' Ryuk reaper
+(observed with Colima + Docker 29), opt in yourself::
+
+    TESTCONTAINERS_RYUK_DISABLED=true uv run pytest tests/ -q
+
+The fixture stops its container in ``finally`` either way.
 """
 
 import os
@@ -19,11 +28,28 @@ from sqlalchemy import create_engine, text
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _require_or_skip(reason: str) -> None:
+    """Fail under CI (no accidental green runs); skip on local machines."""
+    if os.environ.get("CI"):
+        pytest.fail(
+            "CI is set but PostgreSQL is unavailable: "
+            f"{reason}. Provide TEST_DATABASE_URL (recommended for CI) or a "
+            "working Docker daemon — schema tests must not be skipped in CI."
+        )
+    pytest.skip(
+        f"PostgreSQL is required but neither TEST_DATABASE_URL nor Docker is "
+        f"available: {reason}. Set TEST_DATABASE_URL or start Docker; SQLite is "
+        "intentionally not supported."
+    )
+
+
 class AlembicRunner:
     def __init__(self, database_url: str) -> None:
         self._cfg = Config(os.path.join(BACKEND_DIR, "alembic.ini"))
         self._cfg.set_main_option("script_location", os.path.join(BACKEND_DIR, "alembic"))
-        self._database_url = database_url
+        # Not the source of truth (env.py re-reads app.config.settings), but
+        # keeps this Config object usable on its own.
+        self._cfg.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
     def downgrade(self, revision: str) -> None:
         command.downgrade(self._cfg, revision)
@@ -40,17 +66,10 @@ def database_url():
         yield explicit
         return
 
-    # testcontainers' Ryuk sidecar container cannot start against this
-    # environment's Colima/Docker 29 setup (HTTP 500 on start), which would
-    # make every test skip. We stop the container ourselves in `finally`
-    # below, so the reaper is not needed.
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-
-    docker_error = None
     try:
         from testcontainers.community.postgres import PostgresContainer
     except ImportError as exc:  # pragma: no cover - dev dependency missing
-        pytest.skip(f"testcontainers not installed and TEST_DATABASE_URL unset: {exc}")
+        _require_or_skip(f"testcontainers is not installed ({exc})")
 
     container = None
     try:
@@ -58,19 +77,12 @@ def database_url():
         container.start()
         url = container.get_connection_url()
     except Exception as exc:  # pragma: no cover - depends on host environment
-        docker_error = exc
         if container is not None:
             try:
                 container.stop()
             except Exception:
                 pass
-
-    if docker_error is not None:
-        pytest.skip(
-            "PostgreSQL is required but neither TEST_DATABASE_URL nor Docker is "
-            f"available: {docker_error!r}. Start Docker (e.g. `colima start`) or set "
-            "TEST_DATABASE_URL; SQLite is intentionally not supported."
-        )
+        _require_or_skip(f"could not start a postgres testcontainer ({exc!r})")
 
     os.environ["DATABASE_URL"] = url
     try:

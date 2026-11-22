@@ -61,12 +61,27 @@ def test_events_unique_on_source_and_external_id(alembic_runner, session):
 
 
 def test_events_soft_delete_index_exists(alembic_runner):
-    """Ruling for Task 1: partial index for `deleted_at IS NULL` filters."""
+    """Ruling for Task 1: partial index for `deleted_at IS NULL` filters.
+
+    Asserting the name alone would pass for an index with the wrong columns
+    or without the partial predicate — the two facts that make the ruling
+    worthwhile are checked explicitly against pg_indexes.
+    """
     alembic_runner.upgrade("head")
     from app.db import engine
 
-    index_names = {idx["name"] for idx in inspect(engine).get_indexes("events")}
-    assert "idx_events_user_status" in index_names
+    with engine.connect() as conn:
+        indexdef = conn.execute(
+            text(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema() "
+                "AND tablename = 'events' "
+                "AND indexname = 'idx_events_user_status'"
+            )
+        ).scalar_one()
+
+    assert "USING btree (user_id, status)" in indexdef
+    assert "WHERE (deleted_at IS NULL)" in indexdef
 
 
 def test_health_and_ready_endpoints(alembic_runner):
