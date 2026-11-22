@@ -1,0 +1,30 @@
+[project]
+name = "super-agent-backend"
+version = "0.1.0"
+description = "Super-agent V1 backend"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.28",
+    "testcontainers[postgres]>=4.9",
+]
+
+[tool.uv]
+# This is a deployable app, not an installable library: `uv sync` installs
+# dependencies only; `app` is imported from the project root (see the
+# pytest `pythonpath` setting).
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,27 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings, loaded from environment variables.
+
+    ``DATABASE_URL`` intentionally has no default: a missing value must fail
+    at startup instead of silently pointing at some local database.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # MODEL_* environment variables map onto the model_* fields below;
+        # pydantic otherwise reserves the ``model_`` prefix for its own API.
+        protected_namespaces=(),
+    )
+
+    database_url: str
+    redis_url: str = "redis://localhost:6379/0"
+    model_base_url: str | None = None
+    model_name: str | None = None
+    model_api_key: str | None = None
+
+
+settings = Settings()
