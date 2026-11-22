@@ -17,6 +17,8 @@ from app.db import get_session
 from app.imports.text_export import ParsedEvent, decode_text, parse_text
 from app.models.event import Event
 from app.models.source import DataSource
+from app.tasks import idempotency
+from app.tasks.create import create_task
 
 router = APIRouter(prefix="/api/events", tags=["events"])
 
@@ -50,6 +52,22 @@ def _existing_external_ids(
     )
 
 
+def _queue_event_analysis(session: Session, event: Event) -> None:
+    """Queue the per-event analysis task in the caller's transaction (Task 3).
+
+    The event row and its task/outbox rows commit together, so a stored event
+    always has its analysis queued. ``create_task`` is idempotent on
+    ``event-analysis:{event_id}:{pipeline_version}``, so an event never gets a
+    second analysis task for the same pipeline version.
+    """
+    create_task(
+        session,
+        "event_analysis",
+        idempotency.event_analysis(event.id, idempotency.PIPELINE_VERSION),
+        {"event_id": event.id},
+    )
+
+
 @router.post("/import")
 def import_events(
     file: UploadFile = File(...),
@@ -61,7 +79,9 @@ def import_events(
     Idempotent: ``external_id`` is a hash of
     ``(happened_at, sender, content)`` and the database enforces
     ``UNIQUE (source_id, external_id)``, so re-importing the same file
-    inserts nothing. This step does **not** create analysis tasks (Task 3).
+    inserts nothing. Every newly imported event is queued for analysis
+    (``tasks`` + ``outbox``) in the same transaction; re-imports queue
+    nothing because no event is new.
     """
     raw = file.file.read(MAX_IMPORT_BYTES + 1)
     if len(raw) > MAX_IMPORT_BYTES:
@@ -105,19 +125,29 @@ def import_events(
 
     imported = 0
     if candidates:
-        session.add_all([_to_event(source, item) for item in candidates])
+        events = [_to_event(source, item) for item in candidates]
+        session.add_all(events)
         try:
+            # Flush assigns ids and surfaces any concurrent duplicate before
+            # we queue analysis, so tasks are created for real event rows.
+            session.flush()
+            for event in events:
+                _queue_event_analysis(session, event)
             session.commit()
             imported = len(candidates)
         except IntegrityError:
             # A concurrent import of the same source won the race. Fall back
-            # to per-row savepoints so the response stays exact.
+            # to per-row savepoints so the response stays exact, and each
+            # stored event still gets its analysis task in the same unit.
             session.rollback()
             source = session.get(DataSource, source_id)
             for item in candidates:
                 try:
                     with session.begin_nested():
-                        session.add(_to_event(source, item))
+                        event = _to_event(source, item)
+                        session.add(event)
+                        session.flush()
+                        _queue_event_analysis(session, event)
                     imported += 1
                 except IntegrityError:
                     continue

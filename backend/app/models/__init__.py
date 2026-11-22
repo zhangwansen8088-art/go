@@ -3,6 +3,7 @@
 from app.models.base import Base
 from app.models.event import Event
 from app.models.source import DataSource
+from app.models.task import Outbox, Task
 from app.models.user import User
 
-__all__ = ["Base", "DataSource", "Event", "User"]
+__all__ = ["Base", "DataSource", "Event", "Outbox", "Task", "User"]
