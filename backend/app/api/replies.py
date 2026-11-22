@@ -67,15 +67,23 @@ def request_replies(
 
 @router.get("/{event_id}/replies")
 def list_replies(
-    event_id: int, session: Session = Depends(get_session)
+    event_id: int,
+    request_id: str | None = None,
+    session: Session = Depends(get_session),
 ) -> list[dict[str, object]]:
-    """All candidates stored for the event, oldest request first."""
+    """Candidates for the event, optionally narrowed to one request id.
+
+    ``request_id`` lets a caller read the set produced by one generation
+    press after the event has several; it is the same id the ``Location``
+    header of a ``POST`` advertises.
+    """
     event = _load_live_event(session, event_id)
 
+    stmt = select(ReplyCandidate).where(ReplyCandidate.event_id == event.id)
+    if request_id is not None:
+        stmt = stmt.where(ReplyCandidate.request_id == request_id)
     rows = session.execute(
-        select(ReplyCandidate)
-        .where(ReplyCandidate.event_id == event.id)
-        .order_by(ReplyCandidate.id)
+        stmt.order_by(ReplyCandidate.id)
     ).scalars().all()
 
     return [

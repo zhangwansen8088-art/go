@@ -95,7 +95,8 @@ def build_user_prompt(event: Event, analysis: EventAnalysis | None) -> str:
     """The model input: the message plus any analysis already available."""
     lines = [f"sender: {event.sender}", f"message: {event.content}"]
     if analysis is not None:
-        lines.append(f"summary: {analysis.summary}")
+        if analysis.summary:
+            lines.append(f"summary: {analysis.summary}")
         if analysis.intent:
             lines.append(f"intent: {analysis.intent}")
     return "\n".join(lines)

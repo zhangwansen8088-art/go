@@ -33,6 +33,7 @@ from app.models.source import DataSource
 from app.models.task import Task
 from app.models.user import User
 from app.super_agent import orchestrator
+from app.super_agent.workflows.generate_reply import build_user_prompt
 from app.tasks import create, idempotency
 
 REQUEST_ONE = "11111111-1111-1111-1111-111111111111"
@@ -292,6 +293,53 @@ def test_get_replies_unknown_event_is_404(client):
     assert client.get("/api/events/999999/replies").status_code == 404
 
 
+def test_get_replies_filters_by_request_id(client, ready_event):
+    """The ``Location`` header advertises ``?request_id=``; honour it."""
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        session.add_all(
+            [
+                ReplyCandidate(
+                    event_id=ready_event.id,
+                    request_id="req-a",
+                    content="A1",
+                    provider="p",
+                    model="m",
+                ),
+                ReplyCandidate(
+                    event_id=ready_event.id,
+                    request_id="req-a",
+                    content="A2",
+                    provider="p",
+                    model="m",
+                ),
+                ReplyCandidate(
+                    event_id=ready_event.id,
+                    request_id="req-b",
+                    content="B1",
+                    provider="p",
+                    model="m",
+                ),
+            ]
+        )
+        session.commit()
+
+    everything = client.get(f"/api/events/{ready_event.id}/replies").json()
+    assert {item["content"] for item in everything} == {"A1", "A2", "B1"}
+
+    only_a = client.get(
+        f"/api/events/{ready_event.id}/replies", params={"request_id": "req-a"}
+    ).json()
+    assert [item["content"] for item in only_a] == ["A1", "A2"]
+    assert {item["request_id"] for item in only_a} == {"req-a"}
+
+    none = client.get(
+        f"/api/events/{ready_event.id}/replies", params={"request_id": "missing"}
+    ).json()
+    assert none == []
+
+
 def test_soft_deleted_event_replies_are_not_visible(client, ready_event):
     from app.db import SessionLocal
 
@@ -497,6 +545,36 @@ def test_prompt_carries_message_and_analysis(alembic_runner, session, fake_gatew
     assert "周五之前把方案发我" in user
     assert "对方要求周五前交方案。" in user
     assert "催进度" in user
+
+
+def test_prompt_without_analysis_is_two_lines(alembic_runner, session):
+    """An unanalyzed event degrades to exactly sender + message, no placeholders."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session, content="还没分析也要能生成")
+    session.commit()
+
+    prompt = build_user_prompt(event, None)
+
+    assert prompt == "sender: 张三\nmessage: 还没分析也要能生成"
+    assert len(prompt.splitlines()) == 2
+    assert "summary:" not in prompt
+    assert "intent:" not in prompt
+
+
+def test_null_summary_is_not_rendered_in_prompt(alembic_runner, session):
+    """A missing summary must not surface as the literal string ``None``."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session, content="内容")
+    session.commit()
+
+    analysis = SimpleNamespace(summary=None, intent="问进度")
+
+    prompt = build_user_prompt(event, analysis)
+
+    assert "None" not in prompt
+    assert "summary:" not in prompt
+    assert "intent: 问进度" in prompt
+    assert len(prompt.splitlines()) == 3
 
 
 def test_invalid_model_output_is_permanent(alembic_runner, session, monkeypatch):
