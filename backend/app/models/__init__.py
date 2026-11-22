@@ -1,0 +1,8 @@
+"""ORM models. Importing this package registers every table on ``Base``."""
+
+from app.models.base import Base
+from app.models.event import Event
+from app.models.source import DataSource
+from app.models.user import User
+
+__all__ = ["Base", "DataSource", "Event", "User"]

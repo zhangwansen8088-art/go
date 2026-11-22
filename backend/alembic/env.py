@@ -13,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import settings  # noqa: E402
-from app.models.base import Base  # noqa: E402
+from app.models import Base  # noqa: E402  (imports every model onto Base.metadata)
 
 config = context.config
 
