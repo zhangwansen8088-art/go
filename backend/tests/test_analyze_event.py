@@ -391,7 +391,9 @@ def test_rate_limit_does_not_consume_attempts_or_fail_the_task(
 
     row = _fresh(session, Task, task_id)
     assert row.status == "retrying"
-    assert row.attempts == 1  # the claim's attempt only; the 429 adds none
+    # The claim charged this attempt, but a 429 did no task work: the rate
+    # limit refunds it, so the budget stays at its starting value.
+    assert row.attempts == 0
     assert row.rate_limited_until is not None
     assert row.lease_until is not None
     wait = (row.rate_limited_until - _now()).total_seconds()
@@ -401,14 +403,94 @@ def test_rate_limit_does_not_consume_attempts_or_fail_the_task(
     assert _fresh(session, Event, event_id).status == "analyzing"
     assert session.execute(select(EventAnalysis)).first() is None
 
-    # The untouched budget is visible: the next claim is attempt 2.
+    # The untouched budget is visible: the next claim is attempt 1.
     monkeypatch.setattr(model_gateway, "generate", lambda system, user: _ok_result())
     _release(session, task_id)
     assert worker.process_one(session, "w1") is True
 
     row = _fresh(session, Task, task_id)
     assert row.status == "succeeded"
-    assert row.attempts == 2
+    assert row.attempts == 1
+    # Success must not leave the rate-limit notice behind.
+    assert row.error is None
+    assert row.rate_limited_until is None
+    assert _fresh(session, Event, event_id).status == "ready"
+
+
+class _NoRetryAfter429(Exception):
+    """429-shaped exception with no ``retry_after`` attribute at all."""
+
+    retryable = False
+    rate_limited = True
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        model_gateway.RateLimited("garbage"),  # non-numeric
+        model_gateway.RateLimited(0),  # a zero wait would be a tight loop
+        model_gateway.RateLimited(None),  # absent value
+        _NoRetryAfter429("no attribute"),
+    ],
+    ids=["non-numeric", "zero", "none", "missing"],
+)
+def test_unusable_retry_after_still_parks_the_task(
+    alembic_runner, session, monkeypatch, exc
+):
+    """A bad ``retry_after`` must not crash the worker nor cause a hot loop."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    task_id = task.id
+    session.commit()
+
+    def raises(system, user):
+        raise exc
+
+    monkeypatch.setattr(model_gateway, "generate", raises)
+
+    # The 429 stays a handled outcome: no exception escapes process_one.
+    assert worker.process_one(session, "w1") is True
+
+    row = _fresh(session, Task, task_id)
+    assert row.status == "retrying"
+    assert row.attempts == 0
+    # Floored wait, measured on the same (database) clock as claim_next.
+    assert row.lease_until is not None
+    assert (row.lease_until - _now()).total_seconds() >= worker.MIN_BACKOFF_SECONDS - 1
+    assert (
+        row.rate_limited_until - _now()
+    ).total_seconds() >= worker.MIN_BACKOFF_SECONDS - 1
+
+
+def test_repeated_rate_limits_never_spend_the_retry_budget(
+    alembic_runner, session, monkeypatch
+):
+    """Three 429 cycles in a row leave ``attempts`` where it started."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    task_id, event_id = task.id, event.id
+    session.commit()
+
+    def limited(system, user):
+        raise model_gateway.RateLimited(45)
+
+    monkeypatch.setattr(model_gateway, "generate", limited)
+
+    for _ in range(3):
+        assert worker.process_one(session, "w1") is True
+        row = _fresh(session, Task, task_id)
+        assert row.status == "retrying"
+        assert row.attempts == 0  # refunded every cycle
+        _release(session, task_id)
+
+    # The provider recovers: the first real attempt succeeds.
+    monkeypatch.setattr(model_gateway, "generate", lambda system, user: _ok_result())
+    assert worker.process_one(session, "w1") is True
+    row = _fresh(session, Task, task_id)
+    assert row.status == "succeeded"
+    assert row.attempts == 1
     assert _fresh(session, Event, event_id).status == "ready"
 
 

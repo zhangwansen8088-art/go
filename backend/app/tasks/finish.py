@@ -26,6 +26,7 @@ from datetime import datetime
 
 from sqlalchemy import func, text, update
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ClauseElement
 
 from app.models.task import Task
 from app.tasks.claim import claimed_owner
@@ -72,6 +73,7 @@ def succeed(session: Session, task: Task, result_ref: str | None) -> bool:
             result_ref=result_ref,
             worker_id=None,
             lease_until=None,
+            rate_limited_until=None,
             error=None,
             finished_at=func.now(),
         )
@@ -147,15 +149,24 @@ def fail(
 RATE_LIMIT_ERROR = "model provider rate limited"
 
 
-def rate_limit(session: Session, task: Task, until: datetime) -> bool:
+def rate_limit(
+    session: Session, task: Task, until: datetime | ClauseElement
+) -> bool:
     """Park ``task`` until ``until`` because the model supplier said 429.
 
     A rate limit is **not a task failure** (design §6.7): this path must not
-    call :func:`fail`. It leaves ``attempts`` untouched — the retry budget is
-    for failures, not for the supplier being busy — and returns the task to
-    the claimable state by (re)using ``lease_until`` as the wait, exactly the
-    mechanism retry backoff uses. ``rate_limited_until`` records why the wait
-    exists. The caller sets the event's status; this is only the task row.
+    call :func:`fail`. It leaves the retry budget untouched — and refunds the
+    attempt the claim already charged, because a claim that immediately hits
+    a 429 did no task work at all; without the refund a long 429 window walks
+    ``attempts`` up to ``max_attempts`` one cycle at a time. It returns the
+    task to the claimable state by (re)using ``lease_until`` as the wait,
+    exactly the mechanism retry backoff uses. ``rate_limited_until`` records
+    why the wait exists. The caller sets the event's status; this is only the
+    task row.
+
+    ``until`` should be a **database-clock** instant (e.g.
+    ``func.now() + timedelta(seconds=n)``): ``claim_next`` fences on the same
+    clock, so an app-clock deadline would shift the real wait by the skew.
 
     Fenced on ``processing`` + owner like the rest of this module, and does
     not commit: the worker owns the transaction.
@@ -172,6 +183,7 @@ def rate_limit(session: Session, task: Task, until: datetime) -> bool:
             worker_id=None,
             lease_until=until,
             rate_limited_until=until,
+            attempts=func.greatest(Task.attempts - 1, 0),
             error=RATE_LIMIT_ERROR,
             finished_at=None,
         )

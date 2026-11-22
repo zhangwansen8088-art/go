@@ -31,16 +31,22 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.model_gateway import MAX_RETRY_AFTER
 from app.models.task import Task
 from app.super_agent import orchestrator
 from app.tasks import claim, finish
 
 logger = logging.getLogger(__name__)
+
+#: A 429 must actually pause, even when the provider sends nothing usable.
+#: Without a floor a missing/zero ``retry_after`` makes the task claimable
+#: immediately and the loop hammers the provider.
+MIN_BACKOFF_SECONDS = 5.0
 
 #: What a handler returns: an opaque result pointer to store on the task.
 Handler = Callable[[Session, Task], "str | None"]
@@ -97,6 +103,24 @@ def process_one(
     return True
 
 
+def _retry_after_seconds(exc: Exception) -> float:
+    """A usable wait from whatever a 429-shaped exception carries.
+
+    Must never raise: a non-numeric ``retry_after`` would otherwise turn a
+    handled 429 into an unhandled worker crash. Every wait is clamped to
+    ``[MIN_BACKOFF_SECONDS, MAX_RETRY_AFTER]`` so a missing, zero or ``inf``
+    value cannot produce a tight 429 loop.
+    """
+    raw = getattr(exc, "retry_after", None)
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        return MIN_BACKOFF_SECONDS
+    if seconds != seconds:  # NaN
+        return MIN_BACKOFF_SECONDS
+    return min(max(seconds, MIN_BACKOFF_SECONDS), MAX_RETRY_AFTER)
+
+
 def _record_failure(
     session: Session, task: Task, task_id: int, exc: Exception
 ) -> None:
@@ -107,8 +131,10 @@ def _record_failure(
     not be treated as a permanent task error.
     """
     if getattr(exc, "rate_limited", False):
-        retry_after = float(getattr(exc, "retry_after", 0.0) or 0.0)
-        until = datetime.now(timezone.utc) + timedelta(seconds=max(retry_after, 0.0))
+        # The deadline is a database-clock expression: claim_next compares
+        # lease_until against DB now(), so an app-clock deadline would shift
+        # the real wait by any clock skew between the two hosts.
+        until = func.now() + timedelta(seconds=_retry_after_seconds(exc))
         if not finish.rate_limit(session, task, until):
             logger.warning(
                 "task %s was re-claimed by another worker; not recording a "
