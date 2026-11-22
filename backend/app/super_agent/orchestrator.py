@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.model_gateway import PermanentTaskError
 from app.models.task import Task
-from app.super_agent.workflows import analyze_event
+from app.super_agent.workflows import analyze_event, generate_reply
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ class Result:
 #: task_type → workflow module. Registering a type here is the whole dispatch.
 WORKFLOWS: dict[str, ModuleType] = {
     "event_analysis": analyze_event,
+    "reply_generation": generate_reply,
 }
 
 

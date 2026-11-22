@@ -1,0 +1,89 @@
+"""Feedback endpoint: record what the user did with a candidate.
+
+Rules this endpoint enforces (Task 8):
+
+* ``action`` is one of ``accepted | edited | rejected | regenerated``;
+  anything else is a 422 from request validation.
+* ``action == "edited"`` **requires** ``final_content``. An edit with no text
+  records nothing useful, so it is rejected with 422 rather than stored.
+* The candidate must exist (404 otherwise) and its event must still be live;
+  the recorded ``event_id`` is taken from the candidate, never trusted from
+  the client. A caller that also sends ``event_id`` must match, or it is 422.
+* **No memory is created here.** V1 records the disposition only; memory
+  proposals are a later task.
+
+Scoping note: as in :mod:`app.api.replies`, there is no auth header in V1, so
+ownership is enforced by walking candidate → event and refusing a missing or
+soft-deleted event.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.db import get_session
+from app.models.event import Event
+from app.models.reply_candidate import ReplyCandidate
+from app.models.reply_feedback import ReplyFeedback
+
+router = APIRouter(prefix="/api", tags=["feedback"])
+
+Action = Literal["accepted", "edited", "rejected", "regenerated"]
+
+
+class FeedbackRequest(BaseModel):
+    candidate_id: int
+    action: Action
+    final_content: str | None = None
+    # Optional guard: when present it must match the candidate's event.
+    event_id: int | None = None
+
+
+@router.post("/feedback", status_code=201)
+def record_feedback(
+    body: FeedbackRequest, session: Session = Depends(get_session)
+) -> dict[str, object]:
+    candidate = session.get(ReplyCandidate, body.candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="candidate not found")
+
+    event = session.get(Event, candidate.event_id)
+    if event is None or event.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="event not found")
+
+    if body.event_id is not None and body.event_id != candidate.event_id:
+        raise HTTPException(
+            status_code=422,
+            detail="event_id does not match the candidate's event",
+        )
+
+    final_content: str | None = None
+    if body.action == "edited":
+        text = (body.final_content or "").strip()
+        if not text:
+            raise HTTPException(
+                status_code=422,
+                detail="final_content is required when action is 'edited'",
+            )
+        final_content = text
+
+    feedback = ReplyFeedback(
+        candidate_id=candidate.id,
+        event_id=candidate.event_id,
+        action=body.action,
+        final_content=final_content,
+    )
+    session.add(feedback)
+    session.commit()
+
+    return {
+        "id": feedback.id,
+        "candidate_id": feedback.candidate_id,
+        "event_id": feedback.event_id,
+        "action": feedback.action,
+        "final_content": feedback.final_content,
+    }

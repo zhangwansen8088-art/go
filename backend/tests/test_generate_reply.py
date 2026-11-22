@@ -1,0 +1,678 @@
+"""Task 8: reply candidate generation and feedback.
+
+Contract requirements pinned by the brief:
+
+1. **``request_id`` is server-generated.** Two "generate" presses produce two
+   different request ids — and therefore two candidate sets. That is the
+   intended way to regenerate; the client never supplies an id.
+2. **A duplicate candidate must not fail the batch.** The dedupe mechanism is
+   the ``uq_candidates_content`` unique index (``md5(content)``) combined
+   with ``ON CONFLICT DO NOTHING`` — *not* an application pre-check. A model
+   that returns three candidates where two are identical stores two rows.
+3. **``action == "edited"`` requires ``final_content``.** An edit with no
+   text tells you nothing later, so it is rejected with 422.
+4. **Feedback never creates a memory.** V1 only records the action; memory
+   proposals are a later task. A test asserts no other table grows.
+5. **Feedback is tied to the candidate's event.** An unknown candidate id is
+   rejected (404), and a mismatched explicit ``event_id`` is rejected (422).
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import inspect, select, text
+
+from app import model_gateway, worker
+from app.models.event import Event
+from app.models.event_analysis import EventAnalysis
+from app.models.reply_candidate import ReplyCandidate
+from app.models.reply_feedback import ReplyFeedback
+from app.models.source import DataSource
+from app.models.task import Task
+from app.models.user import User
+from app.super_agent import orchestrator
+from app.tasks import create, idempotency
+
+REQUEST_ONE = "11111111-1111-1111-1111-111111111111"
+
+
+# --------------------------------------------------------------------------
+# fixtures and helpers
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def client(alembic_runner):
+    alembic_runner.upgrade("head")
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app()) as test_client:
+        yield test_client
+
+
+def _seed_user_source(session) -> tuple[User, DataSource]:
+    user = User(email=f"replies-{datetime.now().timestamp()}@example.com")
+    session.add(user)
+    session.flush()
+    source = DataSource(user_id=user.id, kind="generic_text", label="test")
+    session.add(source)
+    session.flush()
+    return user, source
+
+
+def _seed_event(closing_session, *, status="ready", content="明天下午三点能见面吗？"):
+    with closing_session() as session:
+        user, source = _seed_user_source(session)
+        event = Event(
+            user_id=user.id,
+            source_id=source.id,
+            external_id=None,
+            happened_at=datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc),
+            sender="张三",
+            content=content,
+            status=status,
+        )
+        session.add(event)
+        session.commit()
+        return SimpleNamespace(id=event.id, user_id=user.id, content=content)
+
+
+@pytest.fixture
+def ready_event(client):
+    from app.db import SessionLocal
+
+    return _seed_event(SessionLocal, status="ready")
+
+
+@pytest.fixture
+def candidate(client):
+    """One stored candidate row, ready for the feedback endpoint."""
+    from app.db import SessionLocal
+
+    event = _seed_event(SessionLocal, status="ready")
+    with SessionLocal() as session:
+        row = ReplyCandidate(
+            event_id=event.id,
+            request_id=REQUEST_ONE,
+            content="好的，明天下午三点见。",
+            provider="fake-provider",
+            model="fake-model-1",
+            input_tokens=11,
+            output_tokens=5,
+        )
+        session.add(row)
+        session.commit()
+        return SimpleNamespace(
+            id=row.id, event_id=event.id, user_id=event.user_id, content=row.content
+        )
+
+
+@pytest.fixture
+def other_event(client):
+    from app.db import SessionLocal
+
+    return _seed_event(SessionLocal, status="ready", content="另一条消息")
+
+
+def _make_event(session, *, status="ready", content="明天下午三点能见面吗？"):
+    user, source = _seed_user_source(session)
+    event = Event(
+        user_id=user.id,
+        source_id=source.id,
+        external_id=None,
+        happened_at=datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc),
+        sender="张三",
+        content=content,
+        status=status,
+    )
+    session.add(event)
+    session.flush()
+    return event
+
+
+def _make_task(session, event, request_id=REQUEST_ONE):
+    return create.create_task(
+        session,
+        "reply_generation",
+        idempotency.reply_generation(event.id, request_id),
+        {"event_id": event.id, "request_id": request_id},
+    )
+
+
+def _result(candidates, *, provider="fake-provider", model="fake-model-1"):
+    return model_gateway.ModelResult(
+        content=json.dumps(candidates),
+        provider=provider,
+        model=model,
+        input_tokens=23,
+        output_tokens=17,
+    )
+
+
+@pytest.fixture
+def fake_gateway(monkeypatch):
+    calls = []
+
+    def fake(system: str, user: str):
+        calls.append((system, user))
+        return _result(["候选一", "候选二", "候选三"])
+
+    monkeypatch.setattr(model_gateway, "generate", fake)
+    return calls
+
+
+@pytest.fixture
+def gateway_returning_duplicates(monkeypatch):
+    """Three candidates, two of them byte-identical.
+
+    There is deliberately no pre-check in the workflow: the unique index plus
+    ``ON CONFLICT DO NOTHING`` must be what makes this a two-row insert.
+    """
+
+    def fake(system: str, user: str):
+        return _result(["完全一样", "完全一样", "换一个说法"])
+
+    monkeypatch.setattr(model_gateway, "generate", fake)
+
+
+def _fresh(session, model, pk):
+    session.expire_all()
+    return session.get(model, pk)
+
+
+# --------------------------------------------------------------------------
+# server-generated request ids allow regeneration
+# --------------------------------------------------------------------------
+
+
+def test_new_request_id_allows_regeneration(client, ready_event):
+    first = client.post(f"/api/events/{ready_event.id}/replies")
+    second = client.post(f"/api/events/{ready_event.id}/replies")
+
+    assert first.status_code in (200, 202)
+    assert second.status_code in (200, 202)
+    first_body, second_body = first.json(), second.json()
+    assert first_body["request_id"] != second_body["request_id"]
+    assert first_body["task_id"] != second_body["task_id"]
+
+
+def test_each_generation_queues_its_own_task(client, ready_event):
+    first = client.post(f"/api/events/{ready_event.id}/replies").json()
+    second = client.post(f"/api/events/{ready_event.id}/replies").json()
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        tasks = session.execute(
+            select(Task).where(Task.task_type == "reply_generation")
+        ).scalars().all()
+
+    assert len(tasks) == 2
+    assert {t.id for t in tasks} == {first["task_id"], second["task_id"]}
+    assert {t.status for t in tasks} == {"queued"}
+    keys = {t.idempotency_key for t in tasks}
+    assert keys == {
+        idempotency.reply_generation(ready_event.id, first["request_id"]),
+        idempotency.reply_generation(ready_event.id, second["request_id"]),
+    }
+
+
+def test_post_replies_unknown_event_is_404(client):
+    response = client.post("/api/events/999999/replies")
+    assert response.status_code == 404
+
+
+def test_two_requests_produce_two_candidate_sets(
+    alembic_runner, session, ready_event, fake_gateway
+):
+    """The end-to-end regeneration guarantee: two presses -> two sets."""
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app()) as fresh_client:
+        first = fresh_client.post(f"/api/events/{ready_event.id}/replies").json()
+        second = fresh_client.post(f"/api/events/{ready_event.id}/replies").json()
+
+    # Run both queued generation tasks.
+    assert worker.process_one(session, "w1") is True
+    assert worker.process_one(session, "w1") is True
+
+    rows = session.execute(select(ReplyCandidate)).scalars().all()
+    by_request: dict[str, list[str]] = {}
+    for row in rows:
+        by_request.setdefault(row.request_id, []).append(row.content)
+
+    assert set(by_request) == {first["request_id"], second["request_id"]}
+    assert all(len(contents) == 3 for contents in by_request.values())
+
+
+# --------------------------------------------------------------------------
+# GET candidates
+# --------------------------------------------------------------------------
+
+
+def test_get_replies_returns_candidates(client, ready_event):
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        session.add_all(
+            [
+                ReplyCandidate(
+                    event_id=ready_event.id,
+                    request_id=REQUEST_ONE,
+                    content="第一版",
+                    provider="p",
+                    model="m",
+                ),
+                ReplyCandidate(
+                    event_id=ready_event.id,
+                    request_id=REQUEST_ONE,
+                    content="第二版",
+                    provider="p",
+                    model="m",
+                ),
+            ]
+        )
+        session.commit()
+
+    response = client.get(f"/api/events/{ready_event.id}/replies")
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["content"] for item in body] == ["第一版", "第二版"]
+    assert all(item["request_id"] == REQUEST_ONE for item in body)
+    assert all(item["event_id"] == ready_event.id for item in body)
+
+
+def test_get_replies_unknown_event_is_404(client):
+    assert client.get("/api/events/999999/replies").status_code == 404
+
+
+def test_soft_deleted_event_replies_are_not_visible(client, ready_event):
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        event = session.get(Event, ready_event.id)
+        event.deleted_at = datetime.now(timezone.utc)
+        session.add(
+            ReplyCandidate(
+                event_id=event.id,
+                request_id=REQUEST_ONE,
+                content="隐藏",
+                provider="p",
+                model="m",
+            )
+        )
+        session.commit()
+
+    assert client.get(f"/api/events/{ready_event.id}/replies").status_code == 404
+    assert client.post(f"/api/events/{ready_event.id}/replies").status_code == 404
+
+
+# --------------------------------------------------------------------------
+# the duplicate-candidate path
+# --------------------------------------------------------------------------
+
+
+def test_duplicate_candidate_content_does_not_fail_batch(
+    alembic_runner, session, gateway_returning_duplicates
+):
+    """Model returns 3 candidates, 2 identical -> 2 rows, not an error."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    session.commit()
+
+    outcome = orchestrator.run(session, task)
+    session.commit()
+
+    rows = session.execute(select(ReplyCandidate)).scalars().all()
+    assert sorted(row.content for row in rows) == ["完全一样", "换一个说法"]
+    assert len(rows) == 2
+    assert outcome.details.skipped == 1
+    assert len(outcome.details.candidate_ids) == 2
+
+
+def test_redelivery_does_not_duplicate_candidates(
+    alembic_runner, session, fake_gateway
+):
+    """Running the same task twice leaves the candidate set unchanged."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    task_id = task.id
+    session.commit()
+
+    orchestrator.run(session, task)
+    session.commit()
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as other:
+        replay = other.get(Task, task_id)
+        orchestrator.run(other, replay)
+        other.commit()
+
+    rows = session.execute(select(ReplyCandidate)).scalars().all()
+    assert len(rows) == 3
+    assert sorted(row.content for row in rows) == ["候选一", "候选三", "候选二"]
+
+
+def test_uq_candidates_content_index_is_a_unique_md5_index(alembic_runner):
+    alembic_runner.upgrade("head")
+    from app.db import engine
+
+    with engine.connect() as conn:
+        indexdef = conn.execute(
+            text(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema() "
+                "AND tablename = 'reply_candidates' "
+                "AND indexname = 'uq_candidates_content'"
+            )
+        ).scalar_one()
+
+    assert "UNIQUE INDEX" in indexdef
+    assert "md5(content)" in indexdef
+    assert "event_id, request_id" in indexdef
+
+
+def test_duplicate_content_is_a_real_constraint(alembic_runner, session):
+    """Without ON CONFLICT the index must reject the second identical row.
+
+    This is the proof that the workflow's skip is the unique index doing the
+    work, not an application-level pre-check.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    session.commit()
+
+    insert = ReplyCandidate(
+        event_id=event.id,
+        request_id=REQUEST_ONE,
+        content="一字不差",
+        provider="p",
+        model="m",
+    )
+    session.add(insert)
+    session.commit()
+
+    session.add(
+        ReplyCandidate(
+            event_id=event.id,
+            request_id=REQUEST_ONE,
+            content="一字不差",
+            provider="p",
+            model="m",
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()
+
+
+def test_migration_round_trip(alembic_runner):
+    """0004 upgrades, downgrades to 0003 and re-upgrades cleanly."""
+    from app.db import engine
+
+    alembic_runner.upgrade("head")
+    assert {"reply_candidates", "reply_feedback"} <= set(
+        inspect(engine).get_table_names()
+    )
+
+    alembic_runner.downgrade("0003")
+    remaining = set(inspect(engine).get_table_names())
+    assert "reply_candidates" not in remaining
+    assert "reply_feedback" not in remaining
+
+    alembic_runner.upgrade("head")
+    assert {"reply_candidates", "reply_feedback"} <= set(
+        inspect(engine).get_table_names()
+    )
+
+
+# --------------------------------------------------------------------------
+# the workflow itself
+# --------------------------------------------------------------------------
+
+
+def test_workflow_stores_candidates_with_accounting(
+    alembic_runner, session, fake_gateway
+):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    session.commit()
+
+    result = orchestrator.run(session, task)
+    session.commit()
+
+    rows = session.execute(select(ReplyCandidate)).scalars().all()
+    assert sorted(row.content for row in rows) == ["候选一", "候选三", "候选二"]
+    for row in rows:
+        assert row.event_id == event.id
+        assert row.request_id == REQUEST_ONE
+        assert row.provider == "fake-provider"
+        assert row.model == "fake-model-1"
+        assert row.input_tokens == 23
+        assert row.output_tokens == 17
+        assert row.used_memory_ids == []
+    assert result.task_type == "reply_generation"
+    assert result.result_ref == f"reply_candidates:{event.id}:{REQUEST_ONE}"
+
+
+def test_prompt_carries_message_and_analysis(alembic_runner, session, fake_gateway):
+    alembic_runner.upgrade("head")
+    event = _make_event(session, content="周五之前把方案发我")
+    session.add(
+        EventAnalysis(
+            event_id=event.id,
+            task_id=_make_task(session, event).id,
+            summary="对方要求周五前交方案。",
+            intent="催进度",
+            provider="p",
+            model="m",
+            pipeline_version="v1.0.0",
+        )
+    )
+    session.flush()
+    task = create.create_task(
+        session,
+        "reply_generation",
+        idempotency.reply_generation(event.id, "req-prompt"),
+        {"event_id": event.id, "request_id": "req-prompt"},
+    )
+    session.commit()
+
+    orchestrator.run(session, task)
+
+    system, user = fake_gateway[0]
+    assert "json" in system.lower()
+    assert "周五之前把方案发我" in user
+    assert "对方要求周五前交方案。" in user
+    assert "催进度" in user
+
+
+def test_invalid_model_output_is_permanent(alembic_runner, session, monkeypatch):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    session.commit()
+
+    def not_a_list(system, user):
+        return model_gateway.ModelResult(
+            content="I cannot do that.",
+            provider="fake",
+            model="fake",
+            input_tokens=1,
+            output_tokens=1,
+        )
+
+    monkeypatch.setattr(model_gateway, "generate", not_a_list)
+
+    with pytest.raises(model_gateway.PermanentTaskError) as exc:
+        orchestrator.run(session, task)
+    assert getattr(exc.value, "retryable", True) is False
+
+
+def test_empty_candidate_list_is_permanent(alembic_runner, session, monkeypatch):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    task = _make_task(session, event)
+    session.commit()
+
+    monkeypatch.setattr(
+        model_gateway, "generate", lambda system, user: _result([])
+    )
+
+    with pytest.raises(model_gateway.PermanentTaskError):
+        orchestrator.run(session, task)
+
+
+# --------------------------------------------------------------------------
+# feedback
+# --------------------------------------------------------------------------
+
+
+def test_feedback_records_edit_content(client, candidate):
+    from app.db import SessionLocal
+
+    response = client.post(
+        "/api/feedback",
+        json={
+            "candidate_id": candidate.id,
+            "action": "edited",
+            "final_content": "改过的",
+        },
+    )
+    assert response.status_code in (200, 201)
+
+    with SessionLocal() as session:
+        row = session.execute(select(ReplyFeedback)).scalars().one()
+    assert row.candidate_id == candidate.id
+    assert row.event_id == candidate.event_id
+    assert row.action == "edited"
+    assert row.final_content == "改过的"
+
+
+@pytest.mark.parametrize("payload_missing", [True, False])
+def test_edited_feedback_requires_final_content(client, candidate, payload_missing):
+    body = {"candidate_id": candidate.id, "action": "edited"}
+    if not payload_missing:
+        body["final_content"] = "   "
+
+    response = client.post("/api/feedback", json=body)
+    assert response.status_code == 422
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.execute(select(ReplyFeedback)).first() is None
+
+
+def test_feedback_unknown_candidate_is_rejected(client):
+    response = client.post(
+        "/api/feedback", json={"candidate_id": 999999, "action": "accepted"}
+    )
+    assert response.status_code == 404
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.execute(select(ReplyFeedback)).first() is None
+
+
+def test_feedback_other_action_rejects_unknown_candidate(client):
+    for action in ("accepted", "rejected", "regenerated"):
+        response = client.post(
+            "/api/feedback", json={"candidate_id": 424242, "action": action}
+        )
+        assert response.status_code == 404
+
+
+def test_feedback_event_mismatch_is_rejected(client, candidate, other_event):
+    response = client.post(
+        "/api/feedback",
+        json={
+            "candidate_id": candidate.id,
+            "event_id": other_event.id,
+            "action": "accepted",
+        },
+    )
+    assert response.status_code == 422
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.execute(select(ReplyFeedback)).first() is None
+
+
+def test_feedback_accepts_matching_event_id(client, candidate):
+    response = client.post(
+        "/api/feedback",
+        json={
+            "candidate_id": candidate.id,
+            "event_id": candidate.event_id,
+            "action": "accepted",
+        },
+    )
+    assert response.status_code in (200, 201)
+
+
+def test_feedback_rejects_invalid_action(client, candidate):
+    response = client.post(
+        "/api/feedback", json={"candidate_id": candidate.id, "action": "liked"}
+    )
+    assert response.status_code == 422
+
+
+def _row_counts(session) -> dict[str, int]:
+    tables = [
+        name
+        for name in inspect(session.bind).get_table_names()
+        if name != "alembic_version"
+    ]
+    return {
+        name: session.execute(
+            text(f'SELECT count(*) FROM "{name}"')
+        ).scalar_one()
+        for name in tables
+    }
+
+
+def test_feedback_does_not_create_a_memory(client, session, candidate):
+    """V1 records the action only — memory proposals are a later task."""
+    before = _row_counts(session)
+
+    response = client.post(
+        "/api/feedback",
+        json={
+            "candidate_id": candidate.id,
+            "action": "edited",
+            "final_content": "改过的",
+        },
+    )
+    assert response.status_code in (200, 201)
+
+    session.expire_all()
+    after = _row_counts(session)
+
+    # The only table that may grow is reply_feedback, by exactly one row.
+    grown = {
+        name: after[name] - before.get(name, 0)
+        for name in after
+        if after[name] != before.get(name, 0)
+    }
+    assert grown == {"reply_feedback": 1}
+
+    # Explicit guard for the task that will add memory tables: none may gain
+    # a row from recording feedback.
+    for name, count in after.items():
+        if "memor" in name:
+            assert count == 0

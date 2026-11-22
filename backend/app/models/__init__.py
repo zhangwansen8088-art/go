@@ -3,6 +3,8 @@
 from app.models.base import Base
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
+from app.models.reply_candidate import ReplyCandidate
+from app.models.reply_feedback import ReplyFeedback
 from app.models.source import DataSource
 from app.models.task import Outbox, Task
 from app.models.user import User
@@ -13,6 +15,8 @@ __all__ = [
     "Event",
     "EventAnalysis",
     "Outbox",
+    "ReplyCandidate",
+    "ReplyFeedback",
     "Task",
     "User",
 ]
