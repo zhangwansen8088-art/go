@@ -1,0 +1,132 @@
+"""Relay process entrypoint: drain the outbox forever.
+
+``app.relay.run_once`` owns one round — claim a batch of pending outbox rows
+with ``FOR UPDATE SKIP LOCKED``, publish each task id, commit — and refuses a
+session that already has an open transaction. This module is the loop around
+it, plus the second periodic job design §10 gives the relay: **lease
+recovery**. ``app.tasks.reaper.reap_expired`` runs on its own slower cadence
+and commits its own transaction; without that loop a crashed worker's task
+would stay ``processing`` forever (the reaper module docstring says the
+periodic caller is responsible for the transaction, and this is that caller).
+
+Degradation contract: a Redis outage must not take the relay down, and must
+not burn each outbox row's ``MAX_ATTEMPTS`` budget. Before claiming a batch
+the loop probes Redis; while it is unreachable the outbox is left untouched
+and the probe is retried on the next cycle. Per-row publish failures that
+happen *during* a round are still recorded inside ``run_once``.
+
+Each dependency gets its own fresh session per call, for the same reason: both
+functions commit unconditionally and must never commit someone else's work.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+
+from app import relay
+from app.db import SessionLocal
+from app.queue import RedisQueue
+from app.tasks import reaper
+
+logger = logging.getLogger(__name__)
+
+#: Pause between rounds that published nothing.
+DEFAULT_POLL_SECONDS = 1.0
+
+#: How often expired leases are reaped. Slower than the outbox loop: a lease
+#: is minutes long, so seconds of delay cost nothing, and the UPDATE scans
+#: processing rows.
+DEFAULT_REAP_SECONDS = 30.0
+
+
+def _positive_float(var: str, default: float) -> float:
+    """Read a positive number from the environment, falling back on garbage."""
+    raw = os.environ.get(var)
+    try:
+        value = float(raw) if raw is not None else default
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def _publishable(queue: RedisQueue) -> bool:
+    """Probe Redis without logging: the caller reports state changes only."""
+    try:
+        queue.ping()
+    except Exception:  # outage, bad URL, …
+        return False
+    return True
+
+
+def _run_round(queue: RedisQueue) -> int:
+    """One outbox round; a database error is logged and costs one cycle."""
+    with SessionLocal() as session:
+        try:
+            return relay.run_once(session, queue)
+        except Exception:  # database down, commit failure, …
+            logger.exception("outbox round failed; retrying")
+            session.rollback()
+            return 0
+
+
+def _reap_once() -> None:
+    """Move expired ``processing`` rows on; the reaper does not commit."""
+    with SessionLocal() as session:
+        try:
+            reaped = reaper.reap_expired(session)
+            session.commit()
+        except Exception:
+            logger.exception("lease reaper failed; retrying next cycle")
+            session.rollback()
+            return
+    if reaped:
+        logger.info("reaped %d expired task lease(s)", reaped)
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    poll = _positive_float("RELAY_POLL_INTERVAL_SECONDS", DEFAULT_POLL_SECONDS)
+    reap_every = _positive_float("RELAY_REAP_INTERVAL_SECONDS", DEFAULT_REAP_SECONDS)
+    queue = RedisQueue.from_settings()
+    logger.info("relay started")
+
+    reachable: bool | None = None
+    last_reap = 0.0  # reap on the first cycle
+    try:
+        while True:
+            now = time.monotonic()
+
+            if now - last_reap >= reap_every:
+                last_reap = now
+                _reap_once()
+
+            healthy = _publishable(queue)
+            if healthy != reachable:
+                # Log transitions, not every cycle: an outage would otherwise
+                # write one warning per second.
+                if healthy:
+                    logger.info("redis reachable; delivering outbox batches")
+                else:
+                    logger.warning(
+                        "redis unreachable; outbox rows are left uncontended "
+                        "until it returns"
+                    )
+                reachable = healthy
+
+            if not healthy:
+                time.sleep(poll)
+                continue
+
+            if _run_round(queue) == 0:
+                time.sleep(poll)
+    except KeyboardInterrupt:  # ``docker stop`` sends SIGTERM (default exit);
+        logger.info("relay stopped")  # Ctrl-C lands here.
+
+
+if __name__ == "__main__":
+    main()

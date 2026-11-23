@@ -142,6 +142,33 @@ def test_consume_accepts_a_decoded_response():
     assert RedisQueue(client=client, name="tasks").consume(1) == 7
 
 
+def test_ping_reports_a_reachable_server():
+    """The entrypoints probe Redis with ``ping``; it must raise or return."""
+
+    class PingingRedis:
+        def __init__(self):
+            self.calls = 0
+
+        def ping(self):
+            self.calls += 1
+            return True
+
+    client = PingingRedis()
+    assert RedisQueue(client=client).ping() is None
+    assert client.calls == 1
+
+
+def test_ping_propagates_a_connection_error():
+    """A probe must not swallow an outage: the caller decides the fallback."""
+
+    class DeadRedis:
+        def ping(self):
+            raise redis.exceptions.ConnectionError("redis down")
+
+    with pytest.raises(redis.exceptions.ConnectionError):
+        RedisQueue(client=DeadRedis()).ping()
+
+
 def test_consume_rejects_a_non_positive_timeout():
     with pytest.raises(ValueError):
         RedisQueue(client=FakeRedis(), name="tasks").consume(0)

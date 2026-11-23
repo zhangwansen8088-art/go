@@ -66,6 +66,16 @@ class RedisQueue:
 
         return cls(url=settings.redis_url, name=name)
 
+    def ping(self) -> None:
+        """Check the server answers. Raises if Redis is unreachable.
+
+        Used by the process entrypoints (``app.worker_main``,
+        ``app.relay_main``) to decide whether to start against the queue or
+        fall back to the database poll. It deliberately returns nothing and
+        lets connection errors propagate, like ``publish``.
+        """
+        self._client.ping()
+
     def publish(self, task_id: int) -> None:
         """Enqueue ``task_id``. Raises if Redis is unreachable (by design)."""
         self._client.lpush(self._name, str(int(task_id)))
