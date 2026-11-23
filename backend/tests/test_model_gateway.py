@@ -162,6 +162,57 @@ def test_explicit_max_tokens_overrides_environment(monkeypatch):
     assert seen["max_tokens"] == 256
 
 
+def _seen_read_timeout(handler, **overrides):
+    """The per-request read timeout httpx carried into the transport."""
+    seen = {}
+
+    def capturing(request):
+        seen.update(request.extensions.get("timeout") or {})
+        return handler(request)
+
+    make_gateway(capturing, **overrides).generate("sys", "user")
+    return seen["read"]
+
+
+def test_timeout_defaults_to_120(monkeypatch):
+    """No env, no explicit value -> today's 120 s, unchanged."""
+    monkeypatch.delenv("MEM_LLM_TIMEOUT", raising=False)
+    assert _seen_read_timeout(success_handler) == 120
+
+
+def test_timeout_honours_environment(monkeypatch):
+    """A configured value must reach the HTTP client, not just be read."""
+    monkeypatch.setenv("MEM_LLM_TIMEOUT", "300.5")
+    assert _seen_read_timeout(success_handler) == 300.5
+
+
+def test_explicit_timeout_overrides_environment(monkeypatch):
+    monkeypatch.setenv("MEM_LLM_TIMEOUT", "300")
+    assert _seen_read_timeout(success_handler, timeout=45) == 45
+
+
+@pytest.mark.parametrize("raw", ["not-a-number", "", "0", "-5", "inf", "nan"])
+def test_invalid_timeout_falls_back_with_a_warning(monkeypatch, caplog, raw):
+    """A bad ``MEM_LLM_TIMEOUT`` must warn and default, never crash the build."""
+    monkeypatch.setenv("MEM_LLM_TIMEOUT", raw)
+    logger = logging.getLogger("app.model_gateway")
+    was_disabled = logger.disabled
+    logger.disabled = False
+    try:
+        with caplog.at_level(logging.WARNING, logger="app.model_gateway"):
+            timeout = _seen_read_timeout(success_handler)
+    finally:
+        logger.disabled = was_disabled
+
+    assert timeout == model_gateway.DEFAULT_TIMEOUT
+    if raw != "":
+        # The empty string is treated as "unset", like max_tokens.
+        assert any(
+            "MEM_LLM_TIMEOUT" in record.getMessage()
+            for record in caplog.records
+        )
+
+
 def test_429_raises_rate_limited_with_default_60s(gateway_returning_429):
     with pytest.raises(model_gateway.RateLimited) as e:
         gateway_returning_429.generate("s", "u")

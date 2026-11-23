@@ -8,6 +8,11 @@ behaviour the pipeline depends on:
   roughly 128 tokens and returned half a JSON object. The default is 2048;
   ``MEM_LLM_MAX_TOKENS`` overrides it, and an explicit constructor value wins
   over both.
+* **The timeout is configurable.** One slow distillation pass took 95 s, so the
+  120 s default leaves almost no margin. ``MEM_LLM_TIMEOUT`` (seconds, float)
+  overrides it exactly the way ``MEM_LLM_MAX_TOKENS`` overrides the token cap:
+  an explicit constructor value wins, an invalid value logs a warning and falls
+  back to the default instead of crashing.
 * **Empty content is an error.** Thinking models behind OpenAI-compatible
   shims sometimes put the real output in a separate ``reasoning`` field and
   leave ``content`` empty. Raising :class:`EmptyCompletion` stops an empty
@@ -38,6 +43,7 @@ ever opened; production builds one from :mod:`app.config`.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -57,6 +63,9 @@ DEFAULT_MAX_TOKENS = 2048
 
 #: Environment override for :data:`DEFAULT_MAX_TOKENS`.
 MAX_TOKENS_ENV = "MEM_LLM_MAX_TOKENS"
+
+#: Environment override for :data:`DEFAULT_TIMEOUT`, in seconds (float).
+TIMEOUT_ENV = "MEM_LLM_TIMEOUT"
 
 #: Used when a 429 carries no usable ``Retry-After`` header.
 DEFAULT_RETRY_AFTER = 60.0
@@ -216,14 +225,17 @@ class Gateway:
         provider: str = "openai",
         max_tokens: int | None = None,
         transport: httpx.BaseTransport | None = None,
-        timeout: float = DEFAULT_TIMEOUT,
+        timeout: float | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.provider = provider
         self.api_key = api_key
         self._max_tokens = max_tokens
-        self._client = httpx.Client(transport=transport, timeout=timeout)
+        self._timeout = timeout
+        self._client = httpx.Client(
+            transport=transport, timeout=self._resolve_timeout()
+        )
 
     @classmethod
     def from_settings(cls, settings: Any) -> "Gateway":
@@ -272,6 +284,34 @@ class Gateway:
                     "ignoring %s=%r: must be positive", MAX_TOKENS_ENV, raw
                 )
         return DEFAULT_MAX_TOKENS
+
+    def _resolve_timeout(self) -> float:
+        """Explicit value, then ``MEM_LLM_TIMEOUT``, then the default.
+
+        Mirrors :meth:`_resolve_max_tokens`: a configured value that parses but
+        is unusable (zero, negative, ``nan`` or ``inf``) is logged and ignored
+        rather than handed to ``httpx``, where it would mean "no timeout" or a
+        nonsensical deadline. A bad value must never crash the whole build.
+        """
+        if self._timeout is not None:
+            return self._timeout
+        raw = os.environ.get(TIMEOUT_ENV)
+        if raw:
+            try:
+                value = float(raw)
+            except ValueError:
+                logger.warning(
+                    "ignoring %s=%r: not a number", TIMEOUT_ENV, raw
+                )
+            else:
+                if math.isfinite(value) and value > 0:
+                    return value
+                logger.warning(
+                    "ignoring %s=%r: must be a positive finite number",
+                    TIMEOUT_ENV,
+                    raw,
+                )
+        return DEFAULT_TIMEOUT
 
     def generate(self, system: str, user: str) -> ModelResult:
         """Run one completion; raise on rate limit, empty content or failure."""
