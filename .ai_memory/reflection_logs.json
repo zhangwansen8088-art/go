@@ -424,5 +424,18 @@
       "never_do_again": "新模块禁止在顶层 import app.config —— Settings() 在导入期实例化，任何缺环境变量的测试收集都会失败；一律函数内惰性读取。",
       "reusable": "接入第三方 webhook 的三条硬规则：原始字节验签（不要重新序列化 JSON）、验签失败先 403 再解析、投递幂等（用 时间+发送人+正文 生成 external_id）。另外不同平台时间戳单位不同（秒/毫秒），必须归一化。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T14:03:22.102886+00:00",
+    "task_description": "网关图片消息接入本地 OCR：下载媒体→边车识别（macOS Vision）→存为「[图片] 文本」事件；未配置或失败时跳过",
+    "detours_and_failures": [
+      "先写成了 multipart 上传，两侧都是自家代码、没有必要，改成直接发原始字节。",
+      "测试图用 PingFang.ttc 生成时报 cannot open resource；本机实际可用的是 STHeiti Medium.ttc。",
+      "把 checkout -b 与 commit 写在同一条命令里被 commit-on-protected 拦下——钩子按执行前的当前分支判定。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要在一条命令里同时切分支和提交：安全钩子读取的是命令执行前的当前分支；必须分两次调用。",
+      "reusable": "容器里跑不了系统级能力（macOS Vision）时，把它做成宿主边车服务 + 一个极简 HTTP 契约（POST 字节 → JSON 文本），后端用可选环境变量开关；识别失败一律「跳过这条消息」而不是让 webhook 失败，否则第三方会无限重试。"
+    }
   }
 ]
