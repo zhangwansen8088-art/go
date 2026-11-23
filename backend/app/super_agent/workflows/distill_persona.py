@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 #: Bumped when the mem-persona prompts or orchestration change; recorded on
 #: every version so a snapshot can be tied to the code that built it.
-PERSONA_PIPELINE_VERSION = "mem-persona-v2"
+PERSONA_PIPELINE_VERSION = "mem-persona-v3"
 
 #: How many times to re-try version-number allocation under concurrency.
 _MAX_RESERVE_ATTEMPTS = 5
@@ -324,10 +324,19 @@ def _distill(
     # Every version is built from scratch, so there is no stored copy to defer
     # to — the ranking alone decides the owner.
     per_dimension, dropped = merge.dedupe_across_dimensions(per_dimension)
-    if dropped:
+    # A re-wording of the same conclusion is invisible to exact-text dedupe;
+    # comparing only claims that cite the same event keeps it from merging two
+    # claims that merely look alike. Resolved by event id, not quote text —
+    # the passes quote different spans of one event.
+    per_dimension, near_dropped = merge.dedupe_near_duplicates(
+        per_dimension, evidence_key=lambda draft: resolve_event(draft.quote)
+    )
+    if dropped or near_dropped:
         logger.info(
-            "persona distillation dropped %d cross-dimension duplicate claim(s)",
+            "persona distillation dropped %d duplicate claim(s) (%d exact, %d re-worded)",
+            dropped + near_dropped,
             dropped,
+            near_dropped,
         )
 
     all_claims = [
