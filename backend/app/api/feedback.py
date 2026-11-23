@@ -11,9 +11,12 @@ Rules this endpoint enforces (Task 8):
   ``event_id`` is taken from the candidate, never trusted from the client. A
   caller that also sends ``event_id`` must match, or it is 422.
 * **No memory is created here.** Recording feedback enqueues one
-  ``memory_proposal`` task (in the same transaction as the feedback row), and
-  that workflow may only write ``memory_proposals``. Human approval is still
-  the only way a ``memories`` row comes into being.
+  ``memory_proposal`` task for ``accepted``/``edited`` only (in the same
+  transaction as the feedback row), and that workflow may only write
+  ``memory_proposals``. ``rejected``/``regenerated`` enqueue nothing — the
+  user declined the reply, so no model call is spent deriving a memory from
+  it. Human approval is still the only way a ``memories`` row comes into
+  being.
 
 Scoping note: as in :mod:`app.api.replies`, V1 has no auth header, so the
 caller states ``user_id`` explicitly and ownership is enforced by walking
@@ -96,15 +99,22 @@ def record_feedback(
     # from it. ``create_task`` writes the task and its outbox row through the
     # same session, so the feedback and the task commit together or not at all.
     session.flush()
-    create_task(
-        session,
-        "memory_proposal",
-        idempotency.memory_proposal(feedback.id, idempotency.EXTRACTOR_VERSION),
-        {
-            "feedback_id": feedback.id,
-            "extractor_version": idempotency.EXTRACTOR_VERSION,
-        },
-    )
+    # Spend a model call only where the user signalled the reply is worth
+    # learning from. ``rejected`` and ``regenerated`` deliberately enqueue
+    # nothing: rejecting a candidate is declining its proposition, so deriving
+    # a memory from it would charge the user for a call they refused, and
+    # "evaluate three candidates" must not cost three proposals. Only an
+    # accepted or edited reply carries a signal worth extracting from.
+    if body.action in ("accepted", "edited"):
+        create_task(
+            session,
+            "memory_proposal",
+            idempotency.memory_proposal(feedback.id, idempotency.EXTRACTOR_VERSION),
+            {
+                "feedback_id": feedback.id,
+                "extractor_version": idempotency.EXTRACTOR_VERSION,
+            },
+        )
     session.commit()
 
     return {

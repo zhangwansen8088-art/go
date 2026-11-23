@@ -11,8 +11,9 @@ Contract requirements pinned by the brief:
    that returns three candidates where two are identical stores two rows.
 3. **``action == "edited"`` requires ``final_content``.** An edit with no
    text tells you nothing later, so it is rejected with 422.
-4. **Feedback never creates a memory.** Recording feedback writes exactly one
-   ``reply_feedback`` row, one ``memory_proposal`` task and its outbox row.
+4. **Feedback never creates a memory.** Recording ``accepted``/``edited``
+   feedback writes one ``reply_feedback`` row, one ``memory_proposal`` task and
+   its outbox row; ``rejected``/``regenerated`` write only the feedback row.
    No ``memory*`` table grows: the proposal workflow is the only producer of
    proposals, and approval is the only writer of ``memories``.
 5. **Feedback is tied to the candidate's event.** An unknown candidate id is
@@ -315,6 +316,35 @@ def test_get_replies_returns_candidates(client, ready_event):
     assert [item["content"] for item in body] == ["第一版", "第二版"]
     assert all(item["request_id"] == REQUEST_ONE for item in body)
     assert all(item["event_id"] == ready_event.id for item in body)
+
+
+def test_get_replies_exposes_used_memory_ids(client, ready_event):
+    """The memory→reply trace must be readable through the API.
+
+    ``used_memory_ids`` records which approved memories the prompt carried;
+    without it in the response the feature is auditable only via SQL.
+    """
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        session.add(
+            ReplyCandidate(
+                event_id=ready_event.id,
+                request_id=REQUEST_ONE,
+                content="引用了记忆的候选",
+                provider="p",
+                model="m",
+                used_memory_ids=[11, 12],
+            )
+        )
+        session.commit()
+
+    body = client.get(
+        f"/api/events/{ready_event.id}/replies",
+        params={"user_id": ready_event.user_id},
+    ).json()
+    assert len(body) == 1
+    assert body[0]["used_memory_ids"] == [11, 12]
 
 
 def test_get_replies_unknown_event_is_404(client):
@@ -914,39 +944,58 @@ def _row_counts(session) -> dict[str, int]:
 
 
 def test_feedback_enqueues_proposal_but_creates_no_memory(client, session, candidate):
-    """Feedback records the action and enqueues one proposal task — nothing more.
+    """Feedback records the action and enqueues a proposal only when accepted.
 
-    The invariant was widened when the proposal trigger was connected in the
-    gap task: feedback now legitimately writes ``tasks`` and ``outbox`` too.
-    What still must hold is that no ``memory*`` table grows — the workflow
-    only proposes, and human approval is the only writer of ``memories``.
+    Two branches, one rule: a model call is spent only for feedback that
+    signals a reply worth learning from.
+
+    * ``accepted`` records the feedback row and enqueues one ``memory_proposal``
+      task (plus its outbox row) — the invariant widened when the proposal
+      trigger was connected in the gap task;
+    * ``rejected`` records the feedback row and enqueues **nothing**: the user
+      declined the reply, so no proposal task and no model call are spent on
+      it.
+
+    In both branches no ``memory*`` table grows — the workflow only proposes,
+    and human approval is the only writer of ``memories``.
     """
+    def post(action, **extra):
+        return client.post(
+            "/api/feedback",
+            json={
+                "user_id": candidate.user_id,
+                "candidate_id": candidate.id,
+                "action": action,
+                **extra,
+            },
+        )
+
+    # Branch 1 — accepted: help + one task + one outbox row.
     before = _row_counts(session)
-
-    response = client.post(
-        "/api/feedback",
-        json={
-            "user_id": candidate.user_id,
-            "candidate_id": candidate.id,
-            "action": "edited",
-            "final_content": "改过的",
-        },
-    )
-    assert response.status_code in (200, 201)
-
+    assert post("accepted").status_code in (200, 201)
     session.expire_all()
-    after = _row_counts(session)
-
-    # The feedback row, the proposal task and its outbox row, exactly one each.
+    after_accept = _row_counts(session)
     grown = {
-        name: after[name] - before.get(name, 0)
-        for name in after
-        if after[name] != before.get(name, 0)
+        name: after_accept[name] - before.get(name, 0)
+        for name in after_accept
+        if after_accept[name] != before.get(name, 0)
     }
     assert grown == {"reply_feedback": 1, "tasks": 1, "outbox": 1}
 
+    # Branch 2 — rejected: feedback only, no task and no outbox row.
+    before_reject = _row_counts(session)
+    assert post("rejected").status_code in (200, 201)
+    session.expire_all()
+    after_reject = _row_counts(session)
+    grown_reject = {
+        name: after_reject[name] - before_reject.get(name, 0)
+        for name in after_reject
+        if after_reject[name] != before_reject.get(name, 0)
+    }
+    assert grown_reject == {"reply_feedback": 1}
+
     # Guard for the memory stage: recording feedback may not create a proposal
     # or a memory on its own.
-    for name, count in after.items():
+    for name, count in after_reject.items():
         if "memor" in name:
             assert count == 0
