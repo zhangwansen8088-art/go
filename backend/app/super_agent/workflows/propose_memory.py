@@ -1,0 +1,257 @@
+"""Memory-proposal workflow: one feedback in, one pending proposal (or none).
+
+Pure function of ``(session, task)`` like the other workflows: it loads the
+``reply_feedback`` named in the payload (and that feedback's event), asks the
+model what durable memory the exchange suggests, stores it in
+``memory_proposals`` and returns. It never commits — the worker owns the
+transaction (design §3, rule 1).
+
+The properties this task depends on:
+
+* **V1 never writes ``memories``.** This workflow is the only producer of
+  proposals; the only writer of an approved memory is the review endpoint.
+* **Evidence is validated, not trusted.** The model may suggest
+  ``source_event_ids``; each one must be an event that belongs to the same
+  user, or it is dropped. The triggering event is always included, so a
+  proposal always has at least one owned piece of evidence.
+* **Duplicate pending proposals are skipped, not fatal.** The insert uses
+  ``ON CONFLICT DO NOTHING`` against the partial index
+  ``uq_memory_pending (user_id, md5(content)) WHERE status = 'pending'``.
+  A rejected proposal is outside that predicate, so the same content can be
+  proposed again later.
+* **A malformed model answer is permanent.** Non-JSON, a non-object, a
+  non-string ``memory`` or a non-list/non-integer ``source_event_ids`` raise
+  :class:`~app.model_gateway.PermanentTaskError`; the worker fails the task
+  on the first attempt instead of retrying a contract error three times.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from app import model_gateway
+from app.model_gateway import PermanentTaskError
+from app.models.event import Event
+from app.models.memory_proposal import MemoryProposal
+from app.models.reply_feedback import ReplyFeedback
+from app.models.task import Task
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = (
+    "You maintain long-term memory for the assistant's user. Given one chat "
+    "message and how the user chose to answer it, extract at most one durable, "
+    "user-specific fact or preference that is worth remembering later. Return "
+    "JSON only, no prose and no code fences, with exactly these keys: "
+    '"memory" (one concise sentence in the user\'s own language, or null when '
+    'nothing is worth remembering) and "source_event_ids" (an array of the '
+    "event ids that support it). Do not invent facts that are not supported "
+    "by the input."
+)
+
+_IDEMPOTENCY_PREFIX = "memory-proposal:"
+
+
+@dataclass(frozen=True)
+class ProposalResult:
+    """What the workflow produced; ``result_ref`` is what the task stores."""
+
+    feedback_id: int
+    user_id: int
+    proposal_ids: list[int]  # only the rows actually inserted
+    skipped: int  # proposals the pending unique index swallowed
+    result_ref: str
+
+
+def _payload_value(task: Task, key: str) -> object:
+    payload = task.payload or {}
+    return payload.get(key)
+
+
+def _feedback_id(task: Task) -> int:
+    feedback_id = _payload_value(task, "feedback_id")
+    if not isinstance(feedback_id, int) or isinstance(feedback_id, bool):
+        raise PermanentTaskError("memory_proposal task payload has no feedback_id")
+    return feedback_id
+
+
+def _extractor_version(task: Task) -> str:
+    """The version this task was created for.
+
+    The payload wins when it carries one; otherwise parse the idempotency key
+    (``memory-proposal:{feedback_id}:{version}``). The constant is the last
+    resort so a hand-made task still records something sensible.
+    """
+    version = _payload_value(task, "extractor_version")
+    if isinstance(version, str) and version:
+        return version
+
+    key = task.idempotency_key or ""
+    if key.startswith(_IDEMPOTENCY_PREFIX):
+        _, _, tail = key.partition(_IDEMPOTENCY_PREFIX)
+        _feedback_part, sep, version_part = tail.rpartition(":")
+        if sep and version_part:
+            return version_part
+    return "v1"
+
+
+def _load_feedback(session: Session, task: Task) -> tuple[ReplyFeedback, Event]:
+    feedback_id = _feedback_id(task)
+    feedback = session.get(ReplyFeedback, feedback_id)
+    if feedback is None:
+        raise PermanentTaskError(f"reply_feedback {feedback_id} does not exist")
+
+    event = session.get(Event, feedback.event_id)
+    if event is None or event.deleted_at is not None:
+        # A deleted event is not evidence; proposing from it would outlive
+        # the user's deletion.
+        raise PermanentTaskError(
+            f"event {feedback.event_id} for feedback {feedback_id} is not available"
+        )
+    return feedback, event
+
+
+def build_user_prompt(feedback: ReplyFeedback, event: Event) -> str:
+    """The model input: the message, plus what the user did with the reply."""
+    lines = [
+        f"event_id: {event.id}",
+        f"sender: {event.sender}",
+        f"message: {event.content}",
+        f"user_action: {feedback.action}",
+    ]
+    final_content = (feedback.final_content or "").strip()
+    if final_content:
+        lines.append(f"final_reply: {final_content}")
+    return "\n".join(lines)
+
+
+def _decode_json(content: str) -> object:
+    """Parse the answer, tolerating a ```json fence a model may add anyway."""
+    raw = content.strip()
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines and lines[0].lstrip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        raw = "\n".join(lines).strip()
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        # Never echo the model output: it may contain prompt-derived text.
+        raise PermanentTaskError("memory proposal response was not valid JSON") from exc
+
+
+def parse_proposal(content: str) -> tuple[str | None, list[int]]:
+    """``(memory, source_event_ids)`` from a model answer, or a permanent error."""
+    data = _decode_json(content)
+    if not isinstance(data, dict):
+        raise PermanentTaskError("memory proposal response was not a JSON object")
+
+    memory = data.get("memory")
+    if memory is None:
+        cleaned_memory: str | None = None
+    elif isinstance(memory, str):
+        cleaned_memory = memory.strip() or None
+    else:
+        raise PermanentTaskError("memory proposal 'memory' must be a string or null")
+
+    raw_ids = data.get("source_event_ids")
+    if raw_ids is None:
+        return cleaned_memory, []
+    if not isinstance(raw_ids, list):
+        raise PermanentTaskError("memory proposal 'source_event_ids' must be an array")
+
+    event_ids: list[int] = []
+    for item in raw_ids:
+        if not isinstance(item, int) or isinstance(item, bool):
+            raise PermanentTaskError(
+                "memory proposal 'source_event_ids' must contain integers"
+            )
+        event_ids.append(item)
+    return cleaned_memory, event_ids
+
+
+def _owned_event_ids(session: Session, user_id: int, candidate_ids: list[int]) -> list[int]:
+    """Keep only ids of events that exist and belong to ``user_id``.
+
+    The model's suggestion is untrusted input: an id for another user's event
+    (or a non-existent one) must never be stored as this proposal's evidence.
+    """
+    unique = sorted({event_id for event_id in candidate_ids if event_id > 0})
+    if not unique:
+        return []
+    owned = set(
+        session.execute(
+            select(Event.id).where(
+                Event.id.in_(unique), Event.user_id == user_id
+            )
+        ).scalars()
+    )
+    dropped = len(unique) - len(owned)
+    if dropped:
+        logger.warning(
+            "dropped %d source_event_ids not owned by user_id=%s", dropped, user_id
+        )
+    return [event_id for event_id in unique if event_id in owned]
+
+
+def run(session: Session, task: Task) -> ProposalResult:
+    """Propose (or skip) one memory for the task's feedback; does not commit."""
+    feedback, event = _load_feedback(session, task)
+    version = _extractor_version(task)
+
+    result = model_gateway.generate(
+        SYSTEM_PROMPT,
+        build_user_prompt(feedback, event),
+    )
+    memory, suggested_ids = parse_proposal(result.content)
+
+    proposal_ids: list[int] = []
+    skipped = 0
+    if memory is not None:
+        # The triggering event is always evidence; model suggestions are
+        # kept only when this user owns them.
+        source_event_ids = sorted(
+            {event.id, *_owned_event_ids(session, event.user_id, suggested_ids)}
+        )
+        stmt = (
+            pg_insert(MemoryProposal)
+            .values(
+                user_id=event.user_id,
+                content=memory,
+                source_event_ids=source_event_ids,
+                status="pending",
+            )
+            .on_conflict_do_nothing()
+            .returning(MemoryProposal.id)
+        )
+        proposal_id = session.execute(stmt).scalar_one_or_none()
+        if proposal_id is None:
+            skipped = 1
+        else:
+            proposal_ids.append(proposal_id)
+
+    session.flush()
+
+    logger.info(
+        "memory proposal feedback_id=%s user_id=%s inserted=%d skipped=%d",
+        feedback.id,
+        event.user_id,
+        len(proposal_ids),
+        skipped,
+    )
+
+    return ProposalResult(
+        feedback_id=feedback.id,
+        user_id=event.user_id,
+        proposal_ids=proposal_ids,
+        skipped=skipped,
+        result_ref=f"memory_proposals:{feedback.id}:{version}",
+    )

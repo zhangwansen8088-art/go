@@ -1,0 +1,54 @@
+"""Approved long-term memories.
+
+In V1 a row here is created **only** by the human review endpoint
+(``POST /api/memories/proposals/{id}/review`` with ``action=approve``), in the
+same transaction that marks the proposal approved. No workflow writes this
+table, which is what keeps "the system never remembers anything on its own"
+true. ``archived_at`` is the soft-delete marker reserved for a later task.
+"""
+
+from datetime import datetime
+
+from sqlalchemy import (
+    ARRAY,
+    BigInteger,
+    ForeignKey,
+    Index,
+    Text,
+    TIMESTAMP,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+
+
+class Memory(Base):
+    """One user-approved durable memory."""
+
+    __tablename__ = "memories"
+    __table_args__ = (
+        Index(
+            "idx_memories_user",
+            "user_id",
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id"), nullable=False
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source_event_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(BigInteger), nullable=False
+    )
+    approved_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=text("now()")
+    )
