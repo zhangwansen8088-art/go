@@ -27,8 +27,9 @@ Transaction shape (the rule this task exists to enforce):
 Idempotency is the material fingerprint: the same live ``ready`` event ids
 produce the same ``(user_id, material_fingerprint)`` and therefore the existing
 version is returned instead of a second distillation being started. A failed
-version is retried **in place** (same row), so a transient failure never
-produces a duplicate version either.
+version is retried **in place** (same row), and a ``building`` row is resumed
+only by the task that owns it, so neither a transient failure nor a crash
+produces a duplicate version.
 """
 
 from __future__ import annotations
@@ -146,11 +147,16 @@ def _reserve_version(
     user_id: int,
     fingerprint: str,
     material_count: int,
+    task_id: int | None = None,
 ) -> tuple[int, int, bool]:
     """Return ``(version_id, version_number, created)``.
 
-    * An existing ``building``/``ready`` version is returned untouched
-      (``created=False``) — a repeat click must not start a second run.
+    * An existing ``ready`` version is returned untouched (``created=False``)
+      — a repeat click must not start a second run.
+    * An existing ``building`` version is resumed **only** by the task that
+      owns it (``build_task_id == task_id``): that is a retried task whose
+      previous attempt died after the row was committed. Any other task sees
+      ``created=False`` and leaves the in-flight build alone.
     * An existing ``failed`` version is flipped back to ``building`` with a
       compare-and-swap (``WHERE status = 'failed'``) and reused, so a retry
       never allocates a new version number.
@@ -180,11 +186,21 @@ def _reserve_version(
                         finished_at=None,
                         coverage=None,
                         material_count=material_count,
+                        build_task_id=task_id,
                     )
                 )
                 version_id, version_number = row.id, row.version
                 session.commit()
                 return version_id, version_number, result.rowcount == 1
+            if (
+                row.status == "building"
+                and task_id is not None
+                and row.build_task_id == task_id
+            ):
+                # This task's earlier attempt died mid-build; reuse the row.
+                version_id, version_number = row.id, row.version
+                session.commit()
+                return version_id, version_number, True
             version_id, version_number = row.id, row.version
             session.commit()
             return version_id, version_number, False
@@ -206,6 +222,7 @@ def _reserve_version(
                     material_fingerprint=fingerprint,
                     material_count=material_count,
                     pipeline_version=PERSONA_PIPELINE_VERSION,
+                    build_task_id=task_id,
                 )
                 session.add(version)
                 session.flush()  # assign version.id; may hit a unique index
@@ -338,8 +355,15 @@ def run_distill(
     session: Session,
     user_id: int,
     gateway: LLMClient | None = None,
+    *,
+    task_id: int | None = None,
 ) -> DistillResult:
-    """Distill ``user_id``'s live material; returns without an open transaction."""
+    """Distill ``user_id``'s live material; returns without an open transaction.
+
+    ``task_id`` binds this build to the task attempting it. The workflow path
+    passes it so a retried task can resume its own orphaned ``building`` row;
+    direct callers (tests) may omit it.
+    """
     gateway = GatewayLLMClient() if gateway is None else gateway
 
     # 1. Load and copy the material, then end the read transaction.
@@ -351,7 +375,7 @@ def run_distill(
 
     # 2. Reserve the version row (commits). A repeat request returns here.
     version_id, version_number, created = _reserve_version(
-        session, user_id, fingerprint, len(material)
+        session, user_id, fingerprint, len(material), task_id
     )
     result = DistillResult(
         version_id=version_id,
@@ -434,4 +458,6 @@ def _payload_user_id(task: Task) -> int:
 
 def run(session: Session, task: Task) -> DistillResult:
     """Task entry point. Commits internally; returns with no open transaction."""
-    return run_distill(session, _payload_user_id(task))
+    return run_distill(
+        session, _payload_user_id(task), task_id=task.id
+    )

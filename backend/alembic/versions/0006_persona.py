@@ -55,6 +55,15 @@ def upgrade() -> None:
         sa.Column("coverage", sa.Numeric(4, 3), nullable=True),
         sa.Column("pipeline_version", sa.Text(), nullable=False),
         sa.Column("error", sa.Text(), nullable=True),
+        # Which task's attempt owns this build. A retried task (same id) may
+        # resume its own orphaned ``building`` row; any other task must leave
+        # an in-flight build alone.
+        sa.Column(
+            "build_task_id",
+            sa.BigInteger(),
+            sa.ForeignKey("tasks.id"),
+            nullable=True,
+        ),
         sa.Column("finished_at", sa.TIMESTAMP(timezone=True), nullable=True),
         sa.Column(
             "created_at",

@@ -66,6 +66,11 @@ class PersonaVersion(Base):
     coverage: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
     pipeline_version: Mapped[str] = mapped_column(Text, nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The task whose attempt is building (or built) this version. A retried
+    #: task may resume its own orphaned ``building`` row; another task may not.
+    build_task_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("tasks.id"), nullable=True
+    )
     finished_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), nullable=True
     )

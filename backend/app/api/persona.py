@@ -1,10 +1,19 @@
 """Persona distillation API.
 
-Four endpoints (design §8):
+`POST /api/persona/distill` **enqueues** work; it never calls a model. The
+design's 链路 B is explicit: check the material count, create a
+``persona_distillation`` task, and let the worker run the minutes-long
+distillation with the normal claim/lease/reaper machinery. A synchronous
+request would hold an API thread for minutes and would be invisible to the
+reaper if the process died mid-build.
 
-* ``POST /api/persona/distill`` — distill the user's current material and
-  return the resulting version. If the material is unchanged the existing
-  version is returned (``created: false``) and no second distillation runs.
+Endpoints (design §8):
+
+* ``POST /api/persona/distill`` — 422 when there are fewer than three live
+  ``ready`` events; otherwise 202 with ``{task_id, version_id?, ...}``. The
+  task key is ``persona-distill:{user_id}:{material_fingerprint}``, so a second
+  click on unchanged material returns the same task rather than starting a
+  second distillation.
 * ``GET /api/persona/versions?user_id=`` — every version this user has.
 * ``GET /api/persona/versions/{id}?user_id=`` — one version with its claims,
   evidence and conflicts.
@@ -13,11 +22,11 @@ Four endpoints (design §8):
 
 Rules V1 depends on:
 
-* **Versions are immutable.** Distillation only ever creates a new row (or
-  flips a failed one back to building on retry); ``ready`` rows are not edited.
+* **The route only enqueues.** The version row (and all model work) is the
+  workflow's job, so a crash leaves a leased ``processing`` task the reaper
+  recovers instead of a half-built version with nobody watching it.
 * **Only a ready version can be activated.** A ``building`` or ``failed``
-  version is refused with ``409`` and the active version is unchanged, so a
-  half-built or broken snapshot can never become the persona in force.
+  version is refused with ``409`` and the active version is unchanged.
 * **Every lookup is user-scoped.** V1 has no auth header, so ``user_id`` is
   required; a version owned by someone else is indistinguishable from a
   missing one (``404``).
@@ -33,6 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_session
+from app.models.event import Event
 from app.models.persona import (
     PersonaClaim,
     PersonaClaimEvidence,
@@ -40,9 +50,15 @@ from app.models.persona import (
     PersonaVersion,
 )
 from app.models.user import User
-from app.super_agent.workflows.distill_persona import run_distill
+from app.persona_store import material_fingerprint
+from app.tasks import idempotency
+from app.tasks.create import create_task
 
 router = APIRouter(prefix="/api/persona", tags=["persona"])
+
+#: Design 链路 B: distillation needs at least three finished messages. A
+#: thinner corpus produces a caricature, not a persona.
+MIN_MATERIALS = 3
 
 
 class DistillRequest(BaseModel):
@@ -52,6 +68,26 @@ class DistillRequest(BaseModel):
 
 class ActivateRequest(BaseModel):
     user_id: int
+
+
+def _live_material_ids(session: Session, user_id: int) -> list[int]:
+    """Ids of the events distillation would read: live and ``ready``.
+
+    Soft-deleted events are excluded here for the same reason the workflow
+    excludes them: a deleted event is not material and must not tip the
+    minimum-count check or enter the fingerprint.
+    """
+    return list(
+        session.execute(
+            select(Event.id)
+            .where(
+                Event.user_id == user_id,
+                Event.status == "ready",
+                Event.deleted_at.is_(None),
+            )
+            .order_by(Event.id)
+        ).scalars()
+    )
 
 
 def _coverage(value) -> float | None:
@@ -121,27 +157,57 @@ def _conflicts_for(session: Session, version_id: int) -> list[dict[str, str]]:
     return [{"a": row.a, "b": row.b, "note": row.note} for row in rows]
 
 
-@router.post("/distill")
+@router.post("/distill", status_code=202)
 def distill(
     body: DistillRequest,
     session: Session = Depends(get_session),
 ) -> dict[str, object]:
-    """Distill (or return) this user's persona version for the current material."""
+    """Queue one distillation task for this user's current material.
+
+    The route does **no** model work. ``create_task`` is idempotent on the
+    fingerprint key, so a repeat click returns the in-flight/succeeded task
+    instead of enqueueing a second distillation.
+    """
     if session.get(User, body.user_id) is None:
         raise HTTPException(status_code=404, detail="user not found")
 
-    result = run_distill(session, body.user_id)
+    material_ids = _live_material_ids(session, body.user_id)
+    material_count = len(material_ids)
+    if material_count < MIN_MATERIALS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"材料不足：人格蒸馏需要至少 {MIN_MATERIALS} 条 ready 事件，"
+                f"当前 {material_count} 条"
+            ),
+        )
 
-    # ``run_distill`` commits, which expires ORM instances; re-read the row in
-    # a fresh short read transaction for the response.
-    version = session.get(PersonaVersion, result.version_id)
-    if version is None:  # pragma: no cover - the row was just created
-        raise HTTPException(status_code=500, detail="persona version vanished")
-    payload = _serialize_version(
-        version, active_version_id=_active_version_id(session, body.user_id)
+    fingerprint = material_fingerprint(material_ids)
+    existing_version = session.execute(
+        select(PersonaVersion).where(
+            PersonaVersion.user_id == body.user_id,
+            PersonaVersion.material_fingerprint == fingerprint,
+        )
+    ).scalar_one_or_none()
+
+    task = create_task(
+        session,
+        "persona_distillation",
+        idempotency.persona_distill(body.user_id, fingerprint),
+        {"user_id": body.user_id, "material_fingerprint": fingerprint},
     )
-    payload["created"] = result.created
-    return payload
+    task_id = task.id
+    existing_version_id = (
+        None if existing_version is None else existing_version.id
+    )
+    session.commit()
+
+    return {
+        "task_id": task_id,
+        "version_id": existing_version_id,
+        "material_fingerprint": fingerprint,
+        "material_count": material_count,
+    }
 
 
 @router.get("/versions")

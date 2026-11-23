@@ -39,6 +39,7 @@ from app.models.persona import (
     PersonaVersion,
 )
 from app.models.source import DataSource
+from app.models.task import Task
 from app.models.user import User
 from app.super_agent.workflows.distill_persona import (
     _load_material,
@@ -177,12 +178,22 @@ def client(alembic_runner):
 
 @pytest.fixture
 def seeded_user(alembic_runner, session):
-    """One committed user with one ready live event."""
+    """One committed user with three live ready events (the API minimum)."""
     alembic_runner.upgrade("head")
     user = _seed_user(session)
-    event = _seed_event(session, user)
+    first = _seed_event(session, user)
+    second = _seed_event(
+        session, user, content="第二条材料，用来满足至少三条的要求。"
+    )
+    third = _seed_event(
+        session, user, content="第三条材料，同样只是为了数量。"
+    )
     session.commit()
-    return SimpleNamespace(user_id=user.id, event_id=event.id)
+    return SimpleNamespace(
+        user_id=user.id,
+        event_id=first.id,
+        event_ids=[first.id, second.id, third.id],
+    )
 
 
 # --------------------------------------------------------------------------
@@ -459,6 +470,101 @@ def test_same_material_fingerprint_returns_existing(alembic_runner, session):
     assert _count(session, PersonaClaim) == len(DIMENSIONS)
 
 
+def _persona_task_for(session, user_id: int, suffix: str = ""):
+    from app.tasks import create, idempotency
+
+    event_ids = list(
+        session.execute(
+            select(Event.id).where(
+                Event.user_id == user_id,
+                Event.status == "ready",
+                Event.deleted_at.is_(None),
+            )
+        ).scalars()
+    )
+    fingerprint = persona_store.material_fingerprint(event_ids)
+    task = create.create_task(
+        session,
+        "persona_distillation",
+        idempotency.persona_distill(user_id, fingerprint) + suffix,
+        {"user_id": user_id, "material_fingerprint": fingerprint},
+    )
+    session.flush()
+    return task, fingerprint
+
+
+def test_retried_task_resumes_its_own_building_version(
+    alembic_runner, session, fake_generate
+):
+    """A crashed attempt leaves ``building``; the same task's retry rebuilds it."""
+    from app.super_agent.workflows import distill_persona
+
+    alembic_runner.upgrade("head")
+    user = _seed_user(session)
+    _seed_event(session, user)
+    session.commit()
+
+    task, fingerprint = _persona_task_for(session, user.id)
+    orphan = PersonaVersion(
+        user_id=user.id,
+        version=1,
+        status="building",
+        material_fingerprint=fingerprint,
+        material_count=1,
+        pipeline_version="test",
+        build_task_id=task.id,
+    )
+    session.add(orphan)
+    session.flush()
+    orphan_id = orphan.id
+    session.commit()
+
+    outcome = distill_persona.run(session, task)
+
+    session.expire_all()
+    assert outcome.version_id == orphan_id
+    assert session.get(PersonaVersion, orphan_id).status == "ready"
+    assert _count(session, PersonaVersion) == 1
+
+
+def test_another_task_cannot_hijack_a_building_version(
+    alembic_runner, session, fake_generate
+):
+    """A different task with the same fingerprint leaves an in-flight build be."""
+    from app.super_agent.workflows import distill_persona
+
+    alembic_runner.upgrade("head")
+    user = _seed_user(session)
+    _seed_event(session, user)
+    session.commit()
+
+    owner_task, fingerprint = _persona_task_for(session, user.id)
+    other_task, other_fingerprint = _persona_task_for(session, user.id, ":manual")
+    assert other_fingerprint == fingerprint
+
+    building = PersonaVersion(
+        user_id=user.id,
+        version=1,
+        status="building",
+        material_fingerprint=fingerprint,
+        material_count=1,
+        pipeline_version="test",
+        build_task_id=owner_task.id,
+    )
+    session.add(building)
+    session.flush()
+    building_id = building.id
+    session.commit()
+
+    outcome = distill_persona.run(session, other_task)
+
+    session.expire_all()
+    assert outcome.created is False
+    assert session.get(PersonaVersion, building_id).status == "building"
+    assert _count(session, PersonaVersion) == 1
+    assert _count(session, PersonaClaim) == 0
+
+
 def test_fingerprint_is_sha256_of_sorted_ids():
     assert persona_store.material_fingerprint([3, 1, 2]) == (
         persona_store.material_fingerprint([1, 2, 3])
@@ -582,29 +688,89 @@ def fake_generate(monkeypatch):
     return calls
 
 
-def test_api_distill_is_idempotent(client, seeded_user, fake_generate):
-    first = client.post(
-        "/api/persona/distill", json={"user_id": seeded_user.user_id}
-    )
-    assert first.status_code == 200, first.text
-    body = first.json()
-    assert body["status"] == "ready"
-    assert body["created"] is True
-    assert body["material_count"] == 1
+def _enqueue(client, user_id: int):
+    return client.post("/api/persona/distill", json={"user_id": user_id})
 
-    calls_after_first = len(fake_generate)
-    second = client.post(
-        "/api/persona/distill", json={"user_id": seeded_user.user_id}
-    )
-    assert second.status_code == 200
-    assert second.json()["id"] == body["id"]
-    assert second.json()["created"] is False
-    assert len(fake_generate) == calls_after_first
+
+def _run_one_task() -> bool:
+    """Run the real worker loop body once (claim → handler → finish)."""
+    from app import worker
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        return worker.process_one(session, "test-worker")
+
+
+def _versions(user_id: int) -> list[PersonaVersion]:
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        return list(
+            session.execute(
+                select(PersonaVersion)
+                .where(PersonaVersion.user_id == user_id)
+                .order_by(PersonaVersion.version)
+            ).scalars()
+        )
+
+
+def test_api_distill_enqueues_a_task_without_calling_the_model(
+    client, seeded_user, fake_generate
+):
+    response = _enqueue(client, seeded_user.user_id)
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["task_id"]
+    assert body["version_id"] is None  # no version row exists yet
+    assert body["material_count"] == 3
+    assert fake_generate == []  # the route did no model work
 
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        assert _count(session, PersonaVersion) == 1
+        task = session.get(Task, body["task_id"])
+        assert task is not None
+        assert task.task_type == "persona_distillation"
+        assert (
+            task.payload["material_fingerprint"]
+            == body["material_fingerprint"]
+        )
+
+
+def test_api_distill_twice_unchanged_yields_one_task(
+    client, seeded_user, fake_generate
+):
+    first = _enqueue(client, seeded_user.user_id)
+    second = _enqueue(client, seeded_user.user_id)
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert first.json()["task_id"] == second.json()["task_id"]
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert _count(session, Task) == 1
+
+
+def test_api_distill_rejects_fewer_than_three_materials(
+    client, seeded_user, fake_generate
+):
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        thin = _seed_user(session, "thin")
+        _seed_event(session, thin)
+        _seed_event(session, thin, content="第二条，仍然不够。")
+        session.commit()
+        thin_id = thin.id
+
+    response = _enqueue(client, thin_id)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "2" in detail and "3" in detail
+
+    with SessionLocal() as session:
+        assert _count(session, Task) == 0
 
 
 def test_api_distill_unknown_user_is_404(client, fake_generate):
@@ -612,16 +778,70 @@ def test_api_distill_unknown_user_is_404(client, fake_generate):
     assert response.status_code == 404
 
 
+def test_worker_run_produces_a_ready_version(
+    client, seeded_user, fake_generate
+):
+    enqueued = _enqueue(client, seeded_user.user_id).json()
+    assert _run_one_task() is True
+
+    versions = _versions(seeded_user.user_id)
+    assert len(versions) == 1
+    assert versions[0].status == "ready"
+    assert versions[0].material_count == 3
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.get(Task, enqueued["task_id"]).status == "succeeded"
+        claims = session.execute(
+            select(func.count())
+            .select_from(PersonaClaim)
+            .where(PersonaClaim.version_id == versions[0].id)
+        ).scalar_one()
+        assert claims == len(DIMENSIONS)
+
+
+def test_second_run_same_fingerprint_creates_no_second_version(
+    client, seeded_user, fake_generate
+):
+    enqueued = _enqueue(client, seeded_user.user_id).json()
+    assert _run_one_task() is True
+    assert len(_versions(seeded_user.user_id)) == 1
+
+    # A duplicate delivery under a different key but the same fingerprint:
+    # the workflow must return the existing version, not build another.
+    from app.db import SessionLocal
+    from app.tasks import create
+
+    with SessionLocal() as session:
+        task = create.create_task(
+            session,
+            "persona_distillation",
+            f"persona-distill:{seeded_user.user_id}:"
+            f"{enqueued['material_fingerprint']}:manual",
+            {
+                "user_id": seeded_user.user_id,
+                "material_fingerprint": enqueued["material_fingerprint"],
+            },
+        )
+        session.commit()
+        assert task.id != enqueued["task_id"]
+
+    assert _run_one_task() is True
+    assert len(_versions(seeded_user.user_id)) == 1
+
+
 def test_api_versions_are_user_scoped(client, seeded_user, fake_generate):
-    created = client.post(
-        "/api/persona/distill", json={"user_id": seeded_user.user_id}
-    ).json()
+    _enqueue(client, seeded_user.user_id)
+    assert _run_one_task() is True
+    version_id = _versions(seeded_user.user_id)[0].id
 
     own = client.get(
         "/api/persona/versions", params={"user_id": seeded_user.user_id}
     )
     assert own.status_code == 200
-    assert [item["id"] for item in own.json()] == [created["id"]]
+    assert [item["id"] for item in own.json()] == [version_id]
+    assert own.json()[0]["active"] is False
 
     other = client.get("/api/persona/versions", params={"user_id": 999999})
     assert other.status_code == 200
@@ -633,12 +853,12 @@ def test_api_versions_are_user_scoped(client, seeded_user, fake_generate):
 def test_api_version_detail_includes_claims_and_evidence(
     client, seeded_user, fake_generate
 ):
-    created = client.post(
-        "/api/persona/distill", json={"user_id": seeded_user.user_id}
-    ).json()
+    _enqueue(client, seeded_user.user_id)
+    assert _run_one_task() is True
+    version_id = _versions(seeded_user.user_id)[0].id
 
     response = client.get(
-        f"/api/persona/versions/{created['id']}",
+        f"/api/persona/versions/{version_id}",
         params={"user_id": seeded_user.user_id},
     )
     assert response.status_code == 200
@@ -652,7 +872,7 @@ def test_api_version_detail_includes_claims_and_evidence(
     # A version owned by someone else is indistinguishable from missing.
     assert (
         client.get(
-            f"/api/persona/versions/{created['id']}",
+            f"/api/persona/versions/{version_id}",
             params={"user_id": 999999},
         ).status_code
         == 404
@@ -660,16 +880,16 @@ def test_api_version_detail_includes_claims_and_evidence(
 
 
 def test_api_activate_ready_version(client, seeded_user, fake_generate):
-    created = client.post(
-        "/api/persona/distill", json={"user_id": seeded_user.user_id}
-    ).json()
+    _enqueue(client, seeded_user.user_id)
+    assert _run_one_task() is True
+    version_id = _versions(seeded_user.user_id)[0].id
 
     response = client.post(
-        f"/api/persona/versions/{created['id']}/activate",
+        f"/api/persona/versions/{version_id}/activate",
         json={"user_id": seeded_user.user_id},
     )
     assert response.status_code == 200, response.text
-    assert response.json()["active_persona_version_id"] == created["id"]
+    assert response.json()["active_persona_version_id"] == version_id
 
     listed = client.get(
         "/api/persona/versions", params={"user_id": seeded_user.user_id}
@@ -681,7 +901,7 @@ def test_api_activate_ready_version(client, seeded_user, fake_generate):
     with SessionLocal() as session:
         assert (
             session.get(User, seeded_user.user_id).active_persona_version_id
-            == created["id"]
+            == version_id
         )
 
 
@@ -732,9 +952,9 @@ def test_api_cannot_activate_unready_version(
 def test_api_cannot_activate_another_users_version(
     client, seeded_user, fake_generate
 ):
-    created = client.post(
-        "/api/persona/distill", json={"user_id": seeded_user.user_id}
-    ).json()
+    _enqueue(client, seeded_user.user_id)
+    assert _run_one_task() is True
+    version_id = _versions(seeded_user.user_id)[0].id
 
     from app.db import SessionLocal
 
@@ -745,7 +965,7 @@ def test_api_cannot_activate_another_users_version(
         other_id = other.id
 
     response = client.post(
-        f"/api/persona/versions/{created['id']}/activate",
+        f"/api/persona/versions/{version_id}/activate",
         json={"user_id": other_id},
     )
     assert response.status_code == 404
