@@ -291,5 +291,17 @@
       "never_do_again": "做插入式编辑时，old_string 只取「唯一的锚点行」，不要把相邻的、自己要保留的代码一起包进去——用一句注释或函数签名当锚点最安全，改完立刻看 diff 统计里有没有意外的删除行（本可以靠 -N 行的 delete 计数当场发现）。",
       "reusable": "UI 改动除了断言 DOM 结构和文案，必须看一眼截图：这次功能全绿而界面多了一条 22px 空白，只有像素级的观察能发现。凡是用 `hidden` 属性控制显隐的元素，样式表里若有显式 `display`，都要补一条 `[hidden] { display: none }`。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T09:25:17.393559+00:00",
+    "task_description": "前端首页接上本月用量显示：调 /api/usage 展示调用次数与 token，记账失败时给出警示",
+    "detours_and_failures": [
+      "启动浏览器验证前发现 playwright MCP 的自动化 Chrome 被上一次会话残留占用，browser_close 也报 'already in use'；确认该 profile 属于 playwright-mcp 自动化目录后才 kill 掉根进程重试。",
+      "第一次想在页面里用 window.fetch 打桩验证警示分支，reload 后桩被清掉；改用 addInitScript 在文档脚本前注入才生效。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "验证前端分支时不要靠 evaluate 后立即 reload 注入桩——reload 会清掉页面上下文里的覆盖；要用 addInitScript 这类在文档加载前执行的机制。",
+      "reusable": "前端接只读统计接口时，除了正常数字，必须显式处理两种容易被忽略的假正常：空数据（要说明为什么是 0，而不是显示 0 次调用）与后端自报的不完整（recording_failures 之类的计数器），后者不显示就会让人把偏低的数字当成真实花费。"
+    }
   }
 ]
