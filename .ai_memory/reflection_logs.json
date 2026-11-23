@@ -303,5 +303,17 @@
       "never_do_again": "验证前端分支时不要靠 evaluate 后立即 reload 注入桩——reload 会清掉页面上下文里的覆盖；要用 addInitScript 这类在文档加载前执行的机制。",
       "reusable": "前端接只读统计接口时，除了正常数字，必须显式处理两种容易被忽略的假正常：空数据（要说明为什么是 0，而不是显示 0 次调用）与后端自报的不完整（recording_failures 之类的计数器），后者不显示就会让人把偏低的数字当成真实花费。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T09:49:33.018342+00:00",
+    "task_description": "用量面板升级为按月选择：‹ 月 › 切换、当月/历史月、每日柱状图、按任务类型明细、未来月按钮禁用",
+    "detours_and_failures": [
+      "第一次用 flex 排每日柱，31 根柱子各自 flex:1 但宽度被 gap 挤到几乎不可见，刻度也对不上日期；改成 grid-template-columns:repeat(N,1fr) 才让 1/10/20/31 刻度精确落在对应日期的列上。",
+      "在 main 分支上一次提交整串命令被 commit-on-protected 钩子拦下两次；根因是钩子看的是「当前分支」，必须先单独 git checkout -b 换到特性分支，再做 commit。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "在 main 上做提交时，不要试图用一条命令里先 checkout -b 再 commit 绕开钩子——钩子按当前分支判定，必须先单独切分支再提交。",
+      "reusable": "时间序列的简易柱状图用 CSS grid 的 repeat(N,1fr) 而不是 flex 均分：柱子与日期刻度共用同一列轨道，刻度不会漂；同时把月份边界按 UTC 计算，和历史接口的按天分桶保持一致，否则月末晚上的调用会串月。"
+    }
   }
 ]
