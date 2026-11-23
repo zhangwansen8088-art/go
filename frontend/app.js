@@ -242,6 +242,42 @@
     return Number.isInteger(n) && n > 0 ? String(n) : null;
   }
 
+  async function createUser() {
+    const email = window.prompt("新用户的邮箱（唯一标识，例如 you@example.com）：");
+    if (email === null) return;
+    const trimmed = email.trim();
+    if (!trimmed) {
+      showBanner("邮箱不能为空。", "error", false);
+      return;
+    }
+
+    try {
+      const data = await api("/api/users", {
+        method: "POST",
+        json: { email: trimmed },
+      });
+      state.userId = data.id;
+      writeSaved(USER_KEY, String(data.id));
+      const input = $("#user-id");
+      if (input) input.value = data.id;
+      showBanner("已创建用户 " + data.id + "（" + data.email + "），已自动使用。", "success");
+      stopAllTimers();
+      state.detailEventId = null;
+      render();
+    } catch (err) {
+      const text = String(err && err.message ? err.message : err);
+      if (text.indexOf("409") !== -1) {
+        showBanner(
+          "这个邮箱已经注册过。直接用右上角「使用」填已有用户 ID 即可，不必重复创建。",
+          "error",
+          false
+        );
+      } else {
+        showBanner("创建用户失败：" + text, "error", false);
+      }
+    }
+  }
+
   function applyUser() {
     const input = $("#user-id");
     const parsed = parseUserId(input.value);
@@ -321,9 +357,14 @@
       '<div class="panel-head"><h2>导入聊天记录</h2><span class="sub">单个文件 ≤ 5 MB</span></div>' +
       '<div class="row">' +
       '<div class="field"><label for="source-id">数据源 ID（source_id）</label>' +
+      '<div class="inline-add">' +
       '<input id="source-id" type="number" min="1" step="1" value="' +
       esc(savedSource) +
-      '" /></div>' +
+      '" />' +
+      '<button id="new-source" class="btn ghost" type="button" title="新建一个数据源并自动填入">' +
+      "新建" +
+      "</button>" +
+      "</div></div>" +
       '<div class="field"><label for="import-file">导出文件</label>' +
       '<input id="import-file" type="file" accept=".txt,text/plain" /></div>' +
       '<button id="import-btn" class="btn primary" type="button">导入</button>' +
@@ -338,6 +379,7 @@
       "</section>";
 
     $("#import-btn").addEventListener("click", importFile);
+    $("#new-source").addEventListener("click", createDataSource);
     $("#refresh-events").addEventListener("click", function () {
       loadEvents();
     });
@@ -345,6 +387,45 @@
       setMsg("import-msg", "", "info");
     });
     loadEvents();
+  }
+
+  async function createDataSource() {
+    if (!requireUserId()) return;
+
+    const kind = window.prompt(
+      "数据源类型（例如 wechat_export 或 generic_text）：",
+      "wechat_export"
+    );
+    if (kind === null) return;
+    const kindValue = kind.trim();
+    if (!kindValue) {
+      setMsg("import-msg", "数据源类型不能为空。", "error");
+      return;
+    }
+
+    const label = window.prompt("给这个数据源起个名字（例如：微信导出 2024）：", "微信导出");
+    if (label === null) return;
+
+    try {
+      const data = await api("/api/data-sources", {
+        method: "POST",
+        json: {
+          user_id: Number(state.userId),
+          kind: kindValue,
+          label: label.trim() || kindValue,
+        },
+      });
+      writeSaved(SOURCE_KEY, String(data.id));
+      const input = $("#source-id");
+      if (input) input.value = data.id;
+      setMsg(
+        "import-msg",
+        "已创建数据源 " + data.id + "（" + data.label + "），现在可以导入文件了。",
+        "success"
+      );
+    } catch (err) {
+      setMsg("import-msg", "创建数据源失败：" + err.message, "error");
+    }
   }
 
   async function importFile() {
@@ -1361,6 +1442,8 @@
     if (input) input.value = state.userId || "";
     const save = $("#save-user");
     if (save) save.addEventListener("click", applyUser);
+    const newUser = $("#new-user");
+    if (newUser) newUser.addEventListener("click", createUser);
     if (input) {
       input.addEventListener("keydown", function (e) {
         if (e.key === "Enter") applyUser();

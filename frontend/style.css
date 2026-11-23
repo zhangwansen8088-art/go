@@ -6,7 +6,7 @@
   --border-strong: #cfd4dc;
   --text: #1c2027;
   --muted: #646b76;
-  --faint: #8a919c;
+  --faint: #666d79;
   --accent: #2f6feb;
   --accent-ink: #ffffff;
   --accent-soft: #e8f0ff;
@@ -340,6 +340,18 @@ body {
 .field label {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* An input with a small action button beside it (e.g. create-a-source). */
+.inline-add {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.inline-add input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .field input[type="text"],

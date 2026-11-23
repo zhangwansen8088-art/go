@@ -23,13 +23,16 @@
           aria-describedby="user-hint"
         />
         <button id="save-user" class="btn primary" type="button">使用</button>
+        <button id="new-user" class="btn ghost" type="button" title="用邮箱新建一个用户">
+          新建
+        </button>
         <button id="clear-user" class="btn ghost" type="button" title="清除本地保存的用户 ID">
           清除
         </button>
       </div>
     </header>
     <p id="user-hint" class="user-hint">
-      V1 没有登录：填写你的用户 ID，页面会记在本地，之后每个请求都用它。
+      V1 没有登录：第一次用点「新建」填邮箱，系统会创建用户并记在本地；已有用户 ID 时直接填。
     </p>
 
     <div id="banner" class="banner" role="status" hidden></div>
