@@ -411,5 +411,18 @@
       "never_do_again": "在 FastAPI 项目里让新模块顶层 import app.config 是危险的——Settings() 在导入期实例化，任何缺环境变量的场景（含测试收集）都会炸。配置一律在函数内惰性读取。",
       "reusable": "向量检索要满足三条才敢上：开关可关（未配置即走词面）、失败必回退（绝不阻断生成）、向量带模型标签（换模型就重算而不是跨空间比较）。真实验证：查询「出门怕淋雨」命中「下雨天带大伞」，两者无共同二元组。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T13:41:33.751382+00:00",
+    "task_description": "新增 WhatsApp 与 Facebook Messenger 网关：webhook 握手+签名校验、消息入库并入队、回复回发",
+    "detours_and_failures": [
+      "gateway 模块顶层 import app.config 又触发 Settings 导入期校验错误（与 embeddings 同一个坑，当天第二次）；改为函数内惰性读取。",
+      "解析 Messenger 时间戳时按秒处理，实际是毫秒，datetime.fromtimestamp 抛 year 55840 越界；靠 messenger 用例发现后按 >1e11 归一化。",
+      "写完实现才补测试，为确认签名用例真的有效，临时把 compare_digest 改成 True 跑了 forged 用例确认变红，再恢复。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "新模块禁止在顶层 import app.config —— Settings() 在导入期实例化，任何缺环境变量的测试收集都会失败；一律函数内惰性读取。",
+      "reusable": "接入第三方 webhook 的三条硬规则：原始字节验签（不要重新序列化 JSON）、验签失败先 403 再解析、投递幂等（用 时间+发送人+正文 生成 external_id）。另外不同平台时间戳单位不同（秒/毫秒），必须归一化。"
+    }
   }
 ]
