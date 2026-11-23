@@ -253,3 +253,122 @@ def test_detail_hides_other_users_and_deleted_events(client):
     )
     # ``user_id`` is required on the detail lookup too.
     assert client.get(f"/api/events/{other}").status_code == 422
+
+
+# --------------------------------------------------------------------------
+# DELETE /api/events/{id} — soft delete (design §8)
+# --------------------------------------------------------------------------
+
+
+def _base_time() -> datetime:
+    return datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc)
+
+
+def test_owner_soft_deletes_event_and_it_disappears(client):
+    mine = _make_user_source("delete")
+    event_id = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="A",
+        content="remove me",
+        status="ready",
+        happened_at=_base_time(),
+    )
+
+    response = client.delete(f"/api/events/{event_id}?user_id={mine.user_id}")
+    assert response.status_code in (200, 204)
+
+    # Gone from the list and from the detail route.
+    listed = client.get(f"/api/events?user_id={mine.user_id}").json()
+    assert all(row["id"] != event_id for row in listed)
+    assert (
+        client.get(f"/api/events/{event_id}?user_id={mine.user_id}").status_code
+        == 404
+    )
+
+
+def test_soft_delete_sets_deleted_at_and_keeps_candidates(client):
+    """Candidates/analysis rows stay in the table; only their event goes away."""
+    from app.db import SessionLocal
+    from app.models.event import Event
+    from app.models.reply_candidate import ReplyCandidate
+    from sqlalchemy import func, select
+
+    mine = _make_user_source("soft")
+    event_id = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="A",
+        content="keep rows",
+        status="ready",
+        happened_at=_base_time(),
+    )
+    _make_candidates(event_id, ["回复一", "回复二"])
+
+    assert client.delete(f"/api/events/{event_id}?user_id={mine.user_id}").status_code in (200, 204)
+
+    with SessionLocal() as session:
+        event = session.get(Event, event_id)
+        assert event is not None
+        assert event.deleted_at is not None
+        remaining = session.execute(
+            select(func.count())
+            .select_from(ReplyCandidate)
+            .where(ReplyCandidate.event_id == event_id)
+        ).scalar_one()
+    assert remaining == 2
+
+    # The reply routes now treat the event as missing.
+    assert (
+        client.get(f"/api/events/{event_id}/replies?user_id={mine.user_id}").status_code
+        == 404
+    )
+
+
+def test_deleting_twice_is_404(client):
+    mine = _make_user_source("twice")
+    event_id = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="A",
+        content="delete twice",
+        status="ready",
+        happened_at=_base_time(),
+    )
+
+    assert client.delete(f"/api/events/{event_id}?user_id={mine.user_id}").status_code in (200, 204)
+    assert client.delete(f"/api/events/{event_id}?user_id={mine.user_id}").status_code == 404
+
+
+def test_delete_other_users_event_is_404_and_untouched(client):
+    mine = _make_user_source("del-owner")
+    theirs = _make_user_source("del-stranger")
+    event_id = _make_event(
+        theirs.user_id,
+        theirs.source_id,
+        sender="B",
+        content="not yours to delete",
+        status="ready",
+        happened_at=_base_time(),
+    )
+
+    assert client.delete(f"/api/events/{event_id}?user_id={mine.user_id}").status_code == 404
+
+    from app.db import SessionLocal
+    from app.models.event import Event
+
+    with SessionLocal() as session:
+        assert session.get(Event, event_id).deleted_at is None
+
+
+def test_delete_requires_user_id(client):
+    mine = _make_user_source("del-nouser")
+    event_id = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="A",
+        content="needs a user",
+        status="ready",
+        happened_at=_base_time(),
+    )
+    assert client.delete(f"/api/events/{event_id}").status_code == 422

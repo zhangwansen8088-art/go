@@ -9,6 +9,8 @@ it, because there is no auth header in V1 (design §8, convention 2).
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -323,3 +325,25 @@ def get_event(
         "candidate_count": count,
         "has_candidates": count > 0,
     }
+
+
+@router.delete("/{event_id}", status_code=204)
+def delete_event(
+    event_id: int,
+    user_id: int,
+    session: Session = Depends(get_session),
+) -> None:
+    """Soft-delete this user's event (design §8).
+
+    Sets ``deleted_at`` and leaves the analysis and candidate rows in place.
+    They stay in the database for the audit trail but become unreachable
+    through every event route, all of which already filter
+    ``deleted_at IS NULL`` (design: 已生成的候选一并不可见).
+
+    Ownership is checked exactly like the read routes: an event owned by
+    another user, or one that is already deleted, is ``404``. Deleting twice
+    must not report success for a row that is already gone.
+    """
+    event = _load_live_event_for_user(session, event_id, user_id)
+    event.deleted_at = datetime.now(timezone.utc)
+    session.commit()
