@@ -10,3 +10,6 @@ backups/
 # Local runtime state of the reflection log and the design hook cache
 .ai_memory/.reflection_logs.lock
 .impeccable/hook.cache.json
+
+# Sidecar model weights (hundreds of MB; downloaded by the README steps)
+tools/asr/models/

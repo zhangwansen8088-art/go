@@ -153,6 +153,64 @@ def test_messenger_payload_skips_echoes():
     )
 
 
+def test_whatsapp_voice_message_keeps_its_media_id():
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "messages": [
+                                {
+                                    "id": "wamid.voice",
+                                    "from": "8521",
+                                    "timestamp": "1700000000",
+                                    "type": "voice",
+                                    "voice": {"id": "MEDIA-V", "mime_type": "audio/ogg"},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        ],
+    }
+    found = meta.parse_whatsapp(payload)
+    assert len(found) == 1
+    assert found[0].kind == "audio"
+    assert found[0].media_id == "MEDIA-V"
+
+
+def test_messenger_audio_attachment_yields_an_audio_message():
+    payload = {
+        "object": "page",
+        "entry": [
+            {
+                "messaging": [
+                    {
+                        "sender": {"id": "psid-1"},
+                        "timestamp": 1700000000000,
+                        "message": {
+                            "mid": "m-voice",
+                            "attachments": [
+                                {
+                                    "type": "audio",
+                                    "payload": {"url": "https://cdn.example/voice.mp4"},
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+        ],
+    }
+    found = meta.parse_messenger(payload)
+    assert len(found) == 1
+    assert found[0].kind == "audio"
+    assert found[0].media_url == "https://cdn.example/voice.mp4"
+
+
 def test_wrong_object_type_is_not_parsed():
     assert meta.parse_whatsapp({"object": "page"}) == []
     assert meta.parse_messenger({"object": "whatsapp_business_account"}) == []

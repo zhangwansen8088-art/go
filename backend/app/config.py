@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     #: Optional OCR sidecar (see app/ocr.py): base URL of a local service that
     #: answers POST /ocr with {"text": ...}. Empty disables image messages.
     ocr_base_url: str | None = None
+    #: Optional speech-to-text sidecar (see app/asr.py): answers POST /asr.
+    #: Empty disables voice messages.
+    asr_base_url: str | None = None
     #: Comma-separated browser origins allowed to call the API cross-origin.
     #: Empty by default: the frontend is served same-origin, so CORS is off.
     #: V1 has no auth and ids are enumerable, so this must stay empty unless

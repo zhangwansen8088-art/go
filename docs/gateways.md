@@ -77,8 +77,29 @@ OCR_BASE_URL=http://host.docker.internal:8790   # 后端跑在 Docker 里时
 - 边车没起或识别失败时，这条消息被跳过（webhook 仍回 200，Meta 不会反复重试）
 - 语音不做：本机没有 ASR，需要另装 whisper 或接云端
 
+## 语音消息（可选，本地转写）
+
+默认忽略。起了 whisper.cpp 边车后，语音会被转成文字再入库：
+
+```bash
+brew install whisper-cpp ffmpeg
+mkdir -p tools/asr/models && cd tools/asr/models
+curl -L -o ggml-large-v3-turbo-q5_0.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+cd - && ./tools/asr/run.sh                    # 127.0.0.1:8791
+
+# .env
+ASR_BASE_URL=http://host.docker.internal:8791
+```
+
+- 模型 547 MB（MIT 许可），已被 `.gitignore` 忽略
+- 存进事件的内容形如 `[语音] 明天下午三点在楼下等你,记得带伞。`
+- 本机实测：3 秒中文语音端到端约 7 秒
+- 边车没起或转写失败时跳过该条消息（webhook 仍回 200）
+
 ## 已知限制
 
-- 只处理文本与图片；语音、贴纸等其他媒体忽略
+- 只处理文本、图片、语音；贴纸等其他媒体忽略
+- 语音只认中文（边车里 `-l zh`，可改），背景噪音大时效果明显下降
 - 不做消息去重以外的状态同步（已读、删除不会回传）
 - 群聊：WhatsApp 群消息不在 Cloud API 的常规 webhook 覆盖范围内

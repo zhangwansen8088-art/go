@@ -43,8 +43,9 @@ router = APIRouter(prefix="/api/gateways", tags=["gateways"])
 
 _PLATFORMS = ("whatsapp", "facebook")
 
-#: Marks OCR'd image messages so a reader can tell them from typed text.
+#: Marks media messages so a reader can tell them from typed text.
 _IMAGE_PREFIX = "[图片] "
+_AUDIO_PREFIX = "[语音] "
 
 
 class SendRequest(BaseModel):
@@ -82,26 +83,36 @@ def _platform(platform: str) -> dict[str, object]:
     return conf
 
 
-def _transcribe_image(message: meta.InboundMessage) -> str | None:
-    """Download an image message and OCR it; ``None`` when that is not possible.
-
-    Images are only usable when an OCR sidecar is configured. The download and
-    the recognition both return ``None`` on failure, which the caller treats as
-    "skip this message" — the delivery still answers 200 so Meta does not retry.
-    """
-    from app import ocr
-
-    if not ocr.is_enabled():
-        return None
+def _download_media(message: meta.InboundMessage) -> bytes | None:
     if message.media_id:
-        image = meta.fetch_whatsapp_media(message.media_id)
-    elif message.media_url:
-        image = meta.fetch_media_url(message.media_url)
-    else:
-        return None
-    if not image:
-        return None
-    return ocr.recognize(image)
+        return meta.fetch_whatsapp_media(message.media_id)
+    if message.media_url:
+        return meta.fetch_media_url(message.media_url)
+    return None
+
+
+def _transcribe_media(message: meta.InboundMessage) -> tuple[str, str] | None:
+    """``(prefix, text)`` for one media message, ``None`` when it must be skipped.
+
+    Images need an OCR sidecar, voice notes need an ASR sidecar; without the
+    configured sidecar the message is skipped rather than stored empty. Both
+    sidecars return ``None`` on failure, which lands here as "skip".
+    """
+    from app import asr, ocr
+
+    if message.kind == "image":
+        if not ocr.is_enabled():
+            return None
+        image = _download_media(message)
+        text = ocr.recognize(image) if image else None
+        return (_IMAGE_PREFIX, text) if text else None
+    if message.kind == "audio":
+        if not asr.is_enabled():
+            return None
+        audio = _download_media(message)
+        text = asr.transcribe(audio) if audio else None
+        return (_AUDIO_PREFIX, text) if text else None
+    return None
 
 
 @router.get("/{platform}/webhook", response_class=PlainTextResponse)
@@ -153,15 +164,17 @@ async def receive_webhook(
     parsed: list[tuple[meta.InboundMessage, str, str]] = []
     for message in messages:
         text = message.text
-        if message.kind == "image":
-            recognized = _transcribe_image(message)
-            if not recognized:
+        if message.kind in ("image", "audio"):
+            transcribed = _transcribe_media(message)
+            if not transcribed:
                 logger.info(
-                    "gateway %s: image skipped (OCR unavailable or found no text)",
+                    "gateway %s: %s message skipped (no sidecar, download or text)",
                     platform,
+                    message.kind,
                 )
                 continue
-            text = _IMAGE_PREFIX + recognized
+            prefix, body = transcribed
+            text = prefix + body
         if not text:
             continue
         parsed.append(

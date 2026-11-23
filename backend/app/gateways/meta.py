@@ -130,6 +130,16 @@ def parse_whatsapp(payload: dict) -> list[InboundMessage]:
                             )
                         )
                     continue
+                if message.get("type") in ("voice", "audio"):
+                    payload = message.get("voice") or message.get("audio") or {}
+                    media_id = str(payload.get("id") or "").strip()
+                    if media_id:
+                        found.append(
+                            InboundMessage(
+                                text="", kind="audio", media_id=media_id, **common
+                            )
+                        )
+                    continue
                 # Only text carries something to distill; media other than
                 # images, reactions and status updates are skipped rather
                 # than stored as empty rows.
@@ -164,23 +174,25 @@ def parse_messenger(payload: dict) -> list[InboundMessage]:
                 platform_message_id=str(message.get("mid") or ""),
             )
             if not text:
-                media_url = _image_attachment_url(message)
-                if media_url:
-                    found.append(
-                        InboundMessage(
-                            text="", kind="image", media_url=media_url, **common
+                for kind in ("image", "audio"):
+                    media_url = _attachment_url(message, kind)
+                    if media_url:
+                        found.append(
+                            InboundMessage(
+                                text="", kind=kind, media_url=media_url, **common
+                            )
                         )
-                    )
+                        break
                 continue
             found.append(InboundMessage(text=text, **common))
     return found
 
 
-def _image_attachment_url(message: dict) -> str | None:
+def _attachment_url(message: dict, wanted: str) -> str | None:
     for attachment in message.get("attachments") or []:
         if not isinstance(attachment, dict):
             continue
-        if attachment.get("type") != "image":
+        if attachment.get("type") != wanted:
             continue
         url = str((attachment.get("payload") or {}).get("url") or "").strip()
         if url:

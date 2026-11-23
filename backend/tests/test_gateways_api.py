@@ -294,6 +294,96 @@ def test_image_message_is_skipped_when_ocr_is_off(client, monkeypatch):
         assert session.execute(select(func.count()).select_from(Event)).scalar_one() == 0
 
 
+def test_voice_message_is_stored_with_its_transcript(client, monkeypatch):
+    _seed(client, monkeypatch)
+    body = json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "id": "wamid.voice",
+                                        "from": "8521",
+                                        "timestamp": "1700000000",
+                                        "type": "voice",
+                                        "voice": {"id": "MEDIA-V"},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    ).encode()
+
+    from app import asr
+    from app.gateways import meta
+
+    monkeypatch.setattr(meta, "fetch_whatsapp_media", lambda media_id: b"ogg-bytes")
+    monkeypatch.setattr(asr, "is_enabled", lambda: True)
+    monkeypatch.setattr(asr, "transcribe", lambda data: "明天三点见")
+
+    response = client.post(
+        "/api/gateways/whatsapp/webhook",
+        content=body,
+        headers={"X-Hub-Signature-256": _sign(body)},
+    )
+
+    assert response.json() == {"received": 1, "imported": 1}
+    from app.db import SessionLocal
+    from app.models.event import Event
+    from sqlalchemy import select
+
+    with SessionLocal() as session:
+        event = session.execute(select(Event)).scalars().one()
+        assert event.content == "[语音] 明天三点见"
+
+
+def test_voice_message_is_skipped_when_asr_is_off(client, monkeypatch):
+    _seed(client, monkeypatch)
+    body = json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "id": "wamid.voice",
+                                        "from": "8521",
+                                        "timestamp": "1700000000",
+                                        "type": "voice",
+                                        "voice": {"id": "MEDIA-V"},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    ).encode()
+
+    from app import asr
+
+    monkeypatch.setattr(asr, "is_enabled", lambda: False)
+
+    response = client.post(
+        "/api/gateways/whatsapp/webhook",
+        content=body,
+        headers={"X-Hub-Signature-256": _sign(body)},
+    )
+
+    assert response.json() == {"received": 1, "imported": 0}
+
+
 def test_send_returns_502_when_the_platform_refuses(client, monkeypatch):
     _seed(client, monkeypatch)
 
