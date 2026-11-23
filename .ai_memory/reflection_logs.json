@@ -450,5 +450,17 @@
       "never_do_again": "引入语音/图像这类本地能力前，先确认「输入格式」这一环：聊天的语音几乎都是 ogg/opus，直接喂给 whisper 会全失败，转码不是可选项。",
       "reusable": "本地 ASR 选型权衡：whisper.cpp turbo q5 547MB/MIT/成熟 vs SenseVoice 226MB/许可 other/中文更强；先选许可干净的，效果不够再换。边车契约（POST 字节 → JSON 文本）让替换引擎零成本。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T14:53:34.097836+00:00",
+    "task_description": "Telegram 网关：webhook + 本地长轮询两条运输路径共用同一入库接口，支持文字/图片/语音",
+    "detours_and_failures": [
+      "verify_secret 一开始自己读 settings，测试注入的配置对它无效，接口测试拿到 403；改成显式传入期望值，配置只有一个来源。",
+      "清理命令里同时有 docker rm 与 pytest，被 delete-test 守卫误拦；拆成两条命令。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "校验函数不要自己再去读配置——调用方已经解析过配置，再读一次就是第二个真相来源，也让它无法在测试里注入。",
+      "reusable": "给第三方平台做网关时，「webhook 端点」与「本机轮询脚本」共用同一个人库路径最省事：轮询只是运输层，行为完全一致；Telegram 不签 body，鉴权靠 secret_token 头，必须与平台配置同源比对。"
+    }
   }
 ]
