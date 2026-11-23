@@ -437,5 +437,18 @@
       "never_do_again": "不要在一条命令里同时切分支和提交：安全钩子读取的是命令执行前的当前分支；必须分两次调用。",
       "reusable": "容器里跑不了系统级能力（macOS Vision）时，把它做成宿主边车服务 + 一个极简 HTTP 契约（POST 字节 → JSON 文本），后端用可选环境变量开关；识别失败一律「跳过这条消息」而不是让 webhook 失败，否则第三方会无限重试。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T14:29:35.565635+00:00",
+    "task_description": "网关语音消息接入本地 whisper.cpp 转写：下载→ffmpeg 转 16k WAV→whisper-cli→存为「[语音] 文本」事件",
+    "detours_and_failures": [
+      "选型前先查了硬件与包可用性（M5/16GB、brew whisper-cpp 1.9.5、PyPI sherpa-onnx/mlx-whisper/faster-whisper 均在），并比较了 SenseVoice(226MB, 许可 other) 与 whisper turbo q5(547MB, MIT)，最终按许可干净选 whisper。",
+      "本机没有 ffmpeg——聊天语音是 ogg/opus，whisper 只吃 16k WAV，必须加转码步骤，否则每条语音都会失败。",
+      "又差点在一条命令里切分支+提交被钩子拦，已按既有教训分开执行。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "引入语音/图像这类本地能力前，先确认「输入格式」这一环：聊天的语音几乎都是 ogg/opus，直接喂给 whisper 会全失败，转码不是可选项。",
+      "reusable": "本地 ASR 选型权衡：whisper.cpp turbo q5 547MB/MIT/成熟 vs SenseVoice 226MB/许可 other/中文更强；先选许可干净的，效果不够再换。边车契约（POST 字节 → JSON 文本）让替换引擎零成本。"
+    }
   }
 ]
