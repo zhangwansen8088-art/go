@@ -1,0 +1,271 @@
+[
+  {
+    "timestamp": "2026-11-23T00:00:00Z",
+    "task_description": "Super-agent V1 Task 3：tasks/outbox 表、幂等键构造、原子 create_task、导入后创建分析任务",
+    "detours_and_failures": [],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要把任务简报里的伪代码当可直接运行的代码；SQLAlchemy 2.x 里 with session.begin() 在已有事务中会抛 InvalidRequestError，且异常路径上的 session.rollback() 会抹掉调用方未提交的写入。用 begin_nested() 保存点把冲突限制在自身，保持调用方事务与会话可用。",
+      "best_practice_learned": "唯一键防重复靠数据库 UNIQUE 索引，应用层只负责把 IntegrityError 翻译成“返回已存在行”；并发唯一键路径要用确定性测试（monkeypatch 预检查命中缺失）覆盖，而不是靠普通重复调用碰运气。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T00:00:00Z",
+    "task_description": "Super-agent V1 Task 4：outbox 中继 relay.run_once（FOR UPDATE SKIP LOCKED、失败计数、10 次封顶停投、stuck_count 可查询）",
+    "detours_and_failures": [
+      "写测试时把 attempts=3 的行误当成“不再投递”，导致一条断言把应投 2 条写成 1 条；按语义修正测试而不是改实现。",
+      "该测试套件里 alembic 的 fileConfig(disable_existing_loggers=True) 会禁用已导入的 app.relay logger 并摘掉 pytest root handler，caplog 捕获为空；改为在 app.relay logger 上直挂 Handler 断言警告文本，monkeypatch 恢复 disabled。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要假设 pytest caplog 在任何套件里都能捕获应用日志：本套件 alembic 的 fileConfig 会 disable_existing_loggers 并重置 handler；断言日志要在目标 logger 上直挂 Handler，并在 finally 移除。函数内部无条件 commit 时，不能只靠文档说“请传专用会话”，必须在入口用 session.in_transaction() 拒绝带未提交事务的会话——否则会静默提交调用方的在途工作。",
+      "best_practice_learned": "“限次重试”不能只在 SELECT 里过滤 attempts < N，否则毒行会静默消失；同时要在达标瞬间打 WARNING 并暴露 stuck_count() 可查询计数，让运营/告警能看见。日志行应在 commit 之后用提前捕获的普通值打印，避免“日志已宣称、数据库未落盘”的假状态。中继自己拥有事务并每轮 commit，才能释放 FOR UPDATE 锁并保证投递至多一次积压不会因进程崩溃挂住其他中继；投递语义是 at-least-once，幂等交给任务状态机。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T00:00:00Z",
+    "task_description": "Super-agent V1 Task 5：原子 claim（条件 UPDATE + FOR UPDATE SKIP LOCKED）、succeed/fail 完成语义、lease 回收与续期、worker 循环骨架",
+    "detours_and_failures": [
+      "最初把“processing 且 lease 过期”当成可直接被 claim，测试跳过 reaper 直接二次 claim，3 个测试失败；按状态机改成先 reap 再 claim，实现未改。",
+      "完成栅栏最初直接用 task.worker_id：commit 会让 ORM 属性过期，僵尸 worker 在任务被回收并重新领取后读到的是新 owner，栅栏失效。改为 claim 时在实例上记录 claimed_by（普通属性，不随过期丢失）作为栅栏依据。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要用 commit 后会过期的 ORM 映射属性（如 worker_id）做“我还是不是 owner”的栅栏条件——过期重载会读到新 owner 的值，让僵尸写入被误判为合法；要在领取时把 owner 固化到实例的普通属性上，或把参数在执行前取出。并发正确性测试要真的用两个 session 抢同一行，而不是顺序调用碰运气。",
+      "best_practice_learned": "原子领取必须单条 UPDATE ... RETURNING，子查询内 FOR UPDATE SKIP LOCKED；rowcount 为 0 即放弃，绝不重试。回收器用一条带 CASE 的 UPDATE 同时决定 retrying/failed，且不增加 attempts（claim 已经计过这次尝试，回收再加就会把一次崩溃算两次）。续期和回收靠行锁 + 重新求值 lease_until < now() 串行化：先续期则回收跳过，先回收则续期 0 行。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T07:40:00Z",
+    "task_description": "Super-agent V1 Task 7：事件分析工作流 analyze_event、按 task_type 分派的 orchestrator、finish.rate_limit、worker 接上真实执行与数据驱动的失败分类",
+    "detours_and_failures": [
+      "最初打算在 handler 内把 events.status 从 received 写成 analyzing：worker 在失败时会 rollback handler 的全部写入，重试时事件会退回 received，违反“重试期间保持 analyzing”。改为把该转换放进 claim 所在的同一事务（mark_started），随 claim 一起提交，handler 回滚不会撤销。",
+      "编辑 finish.fail 时 old_string 误吞了函数 docstring 的首行，导致语法/文档断裂；立即读回文件修复，属于生成滑手，靠“改完读回”兜底。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要把“工作已开始”这类必须在失败回滚后依然成立的状态转换写进 handler；worker 的失败路径会 rollback handler 的工作，应该把该转换并入 claim 的事务并在 handler 之前提交。异常分类永远不要依赖 except 的先后顺序或子类层级——429 的 RateLimited 同时带 retryable=False，必须先看 rate_limited 数据属性，再按 retryable 决定；类顺序一换就会把限流误判成永久失败。",
+      "best_practice_learned": "INSERT ... ON CONFLICT (event_id, pipeline_version) DO NOTHING + RETURNING id 既做去重又能在返回 None 时识别重复投递，不需要先查再插。finish.fail 之后不要凭内存里的 attempts 重新推导终态，直接在同一事务里 SELECT 落库后的 status，才能保证“只有任务真正 failed 才把事件置 analysis_failed”。限流用 lease_until 复用退避机制把任务藏到将来，attempts 完全不动。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T08:05:00Z",
+    "task_description": "Super-agent V1 Task 7 评审修复：429 的 retry_after 防御性解析与最小退避、截止时间改用数据库时钟、限流退还 claim 已计入的 attempts",
+    "detours_and_failures": [
+      "首版 worker 用 float(getattr(exc,'retry_after',0.0)) 且无下限：非数字会在 except 分支内抛异常把已处理的 429 变成 worker 崩溃，0/缺失会让 lease_until≈now 立即重领形成热循环。",
+      "首版用 app 时钟 datetime.now(UTC)+retry_after 写 lease_until，而 claim_next 用 DB now() 比较；跨机时钟漂移会改变真实等待时长。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "在异常处理路径里解析外部提供的数值必须包 try/except 并给安全下限——except 分支再抛异常会把“已处理”变成“未处理崩溃”。任何与数据库 now() 比较的时间戳，都应在 SQL 里用 func.now() + interval 生成，而不是 Python 时钟，否则主从/分机漂移直接翻译成业务错误。",
+      "best_practice_learned": "限流不是任务失败，也不该消耗重试预算：claim 已经把 attempts+1，rate_limit 里用 greatest(attempts-1,0) 退还，让“429 永远不花钱”成为可断言的事实；重复 429 循环的测试要真的跑三轮并断言 attempts 不变，而不是只看一次。成功收尾要同时清 error 与 rate_limited_until，避免已成功的任务在表里显示“rate limited”。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T09:00:00Z",
+    "task_description": "Super-agent V1 Task 8：reply_generation 工作流、reply_candidates/reply_feedback 迁移、POST/GET /api/events/{id}/replies、POST /api/feedback",
+    "detours_and_failures": [
+      "简报把迁移写成 0003，但 0003 已被 event_analysis 占用；先列 alembic/versions 后顺延为 0004，避免重号。",
+      "评审关切“预检查会让唯一约束永远不被触发”：实现里刻意不写 SELECT 预检查，逐条 INSERT ... ON CONFLICT DO NOTHING，并额外加一条直接重复插入触发 IntegrityError 的测试，证明约束是真在起作用。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "写迁移前先看 alembic/versions 现有编号，简报里的编号可能过时；重号会让 Alembic 报多个 head。去重不要靠应用层先查再插——那样唯一约束永远不被真实触发，测试也是假绿；让索引 + ON CONFLICT DO NOTHING 承担，并补一条直接违反约束的失败测试。",
+      "best_practice_learned": "函数式唯一索引 (event_id, request_id, md5(content)) 配 ON CONFLICT DO NOTHING（不指定 target）可同时覆盖同批重复与重投重复；返回值 RETURNING id 为 None 即“被跳过”，据此统计 skipped 而不抛错。request_id 服务端 uuid4 生成并返回，天然让“再点一次”变成一次新的生成，无需客户端传 id。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T09:20:00Z",
+    "task_description": "Super-agent V1 Task 8 评审修复：prompt 空 summary 防护、GET replies 支持 request_id 过滤、补 prompt 形状测试",
+    "detours_and_failures": [
+      "build_user_prompt 只给 intent 加了真值判断，漏了 summary；analysis.summary 为空时会把 None 写进模型上下文。",
+      "POST 的 Location 头承诺了 ?request_id= 但 GET 未实现该参数，接口自相矛盾。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "往 prompt/字符串模板里插值外部字段时，每个可选字段都要单独做真值判断，不能只守住其中一个；否则会输出 'None' 这类假内容。响应头或文档里对外承诺的参数必须由端点真正实现，否则就是协议谎言。",
+      "best_practice_learned": "列表端点把分组键（request_id）做成可选过滤参数，既能取全量也能取一次生成的候选集，配合 POST 的 Location 头形成闭环。降级路径（无分析时只有 sender+message 两行）要用精确字符串断言钉住，避免将来变成崩溃或占位符。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T00:00:00Z",
+    "task_description": "Super-agent V1 Task 9：memory_proposals/memories 迁移、propose_memory 工作流、审核 API（部分唯一索引、原子批准、证据归属校验）",
+    "detours_and_failures": [
+      "简报文件列表写 0004_memories.py，但仓库已有 0004_replies_feedback.py；按任务正文与迁移顺序改为 0005，down_revision=0004。",
+      "测试辅助函数最初把 user_id 整数当成 User 对象传给 make_proposal，触发属性错误；改为在新会话里 session.get(User, id) 后重跑。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "部分唯一索引的去重要用指定 index_elements/index_where 的 ON CONFLICT DO NOTHING，不能按普通唯一约束做应用层预检，也不能省略冲突目标而吞掉其他约束；审核状态的翻转与 memories 插入必须同一事务，并用 UPDATE ... WHERE status='pending' 的 CAS 兜住并发，否则重放/并发会重复生成记忆。",
+      "best_practice_learned": "模型给出的 source_event_ids 必须当不可信输入：写入与批准两处都按 user_id 重新校验；跨用户访问一律 404 避免泄露行存在；批准失败要用真实失败注入验证回滚后 proposal 仍 pending。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T00:00:00Z",
+    "task_description": "Task 9 复审修复：CAS 分支测试、软删证据、审核 user_id 必填、ON CONFLICT 指定目标、memories.proposal_id、status CHECK",
+    "detours_and_failures": [
+      "初版报告把顺序重复审核返回的 409 说成并发守卫已被测试，实际每次都在前置状态检查就返回，updated is None 分支从未执行——属于“宣称未发生的验证”。",
+      "ON CONFLICT 不写目标会吞掉表上未来任何唯一约束冲突，即使当前只有一个部分唯一索引。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "写报告前逐个确认每条“已覆盖”的断言真的走到了对应分支：用返回分支特有的 detail/字段区分前置检查与 CAS，而不是只看状态码；状态码相同不代表路径相同。ON CONFLICT DO NOTHING 必须指定 index_elements/index_where，别让未来的约束被静默吞掉。",
+      "best_practice_learned": "测并发守卫可用依赖覆盖复用“先读到 pending 的陈旧会话”制造确定性竞态：前置检查走 identity map 放行，UPDATE ... WHERE status='pending' 命中 0 行，断言分支专属文案并复查只有一条 memory。审计列（proposal_id）和数据库 CHECK 约束能把“记忆从哪来”“状态是否合法”从应用层猜测变成可查事实。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T09:00:00Z",
+    "task_description": "Task 10 人格蒸馏：复用 mem-persona 算法层、PostgreSQL 持久化、0006 迁移、四个 /api/persona 接口",
+    "detours_and_failures": [
+      "PersonaClaim 类里定义了 text 列，类体作用域内把 sqlalchemy.text() 遮蔽成 MappedColumn，创建 created_at 的 server_default 时报 TypeError: 'MappedColumn' object is not callable；改成 text as sa_text 后解决。",
+      "mem-persona 原本没有装进 super-agent 的 venv，最初 import mem 失败；按设计文档“作为库依赖引入”，用 uv 的 editable path source 指向 ../../记忆与人格蒸馏。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "SQLAlchemy 声明式模型里列名会遮蔽同名的 sqlalchemy 导入（如 text、select、func）；类体内再调用被遮蔽的函数就会爆炸。写模型前先扫一遍字段名与导入函数是否重名，必要时用别名（sa_text）或在类外用函数引用。",
+      "best_practice_learned": "长耗时模型调用的事务边界要用代码+测试双证：先读材料复制成普通 dataclass、commit，再在无事务状态下调模型，最后短事务落库；测试在假 gateway 里断言 session.in_transaction() is False 并用第二个连接读到已提交的 building 行。幂等用 (user_id, material_fingerprint) 无条件唯一索引，失败版本原地 CAS 重试，既不会因连点/指纹碰撞多出版本，也不会因一次瞬时失败永久卡死。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T10:00:00Z",
+    "task_description": "Task 10 复审修复：把人格蒸馏从同步 API 改成 create_task + 202，worker 执行；API 校验 ≥3 条材料；building 版本按 build_task_id 归属重试",
+    "detours_and_failures": [
+      "初版只按 brief 的接口清单实现，把 POST /api/persona/distill 做成同步跑完模型，忽略了设计文档链路 B 明确要求的「API 检查材料条数 → 创建任务 → worker 执行」；接口清单不等于架构约束。",
+      "同步实现下崩溃会留下无人认领的 building 版本，任务 lease/reaper 完全看不到这次工作。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "接口清单只说明 URL 与返回形状，不能据此推断执行模型；动手前必须回到设计文档对应链路确认是同步还是入队。任务型工作一律走 create_task + 202，让 lease/reaper 成为崩溃恢复的唯一机制，不在 API 线程里跑长模型调用。",
+      "best_practice_learned": "可恢复的 building 状态要记录「谁在构建」（build_task_id）：重试的同一任务 id 可原地续建，其他任务看到 building 必须让路，避免并发写同一版本。API 入队测试要断言「路由未调模型 + 双击同指纹只产生一个任务」，worker 侧测试用 process_one 跑真实 claim/finish，而不是绕过任务机直接调 workflow。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T11:00:00Z",
+    "task_description": "Task 10 复审二轮：模型阶段续租任务 lease、永久失败任务不再锁死指纹、429 不标记版本 failed",
+    "detours_and_failures": [
+      "初版异步实现只把工作交给 worker，却没在 4+1 次模型调用之间续租；5 分钟 lease 一过，reaper 把任务放回 retrying，第二个 worker 以同一 task id 重新 claim，而 build_task_id==task_id 的续建判断会同时命中，导致双份 claims、双倍模型费用。",
+      "永久失败任务用固定 fingerprint 幂等键，重复点击永远拿回同一个 failed 任务，指纹被锁死。",
+      "429 被通用异常分支当成构建失败，用户在等待期间看到 version failed。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "把长任务交给 worker 只解决「谁执行」，不解决「执行期间还活着」：每次可能超过 lease 的模型调用前必须 claim.renew_lease 并检查返回值；续租失败要立刻停写并让新 owner 接管，不能按「同 task id 就是我自己」继续写。幂等键遇到终态 failed 必须有重试通道（:retry-N 或重置状态），否则一次永久失败会让整批材料永远无法再蒸。",
+      "best_practice_learned": "失败分类要覆盖「等待」：rate_limited 的异常不写 failed 状态，保持 building 让 worker 的 rate_limit 路径接管；测试用真实 worker.process_one 跑 429，断言 task retrying + version building + error None。续租测试把 renew_lease 打成前 N 次成功、之后失败，断言模型只调 N 次、claims 为 0、版本仍 building。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T01:13:37Z",
+    "task_description": "Task 11：把蒸馏人格注入回复生成 system prompt，新增 build_persona_block(session, user_id, budget=2000)，只取 interaction/personality，硬字符预算、按句截断、无 ready 版本返回空串",
+    "detours_and_failures": [
+      "首轮全量测试出现 5 个与本次改动无关的 claim/analyze 用例失败，单独跑和两文件合跑都通过；重跑全量 229 全绿，判断为 testcontainer/数据库时序抖动，不是回归。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "Python 里做长度预算一律用 len(str) 数字符（码点），绝不 encode 成 bytes 再切片或计数；截断只在 str 上按索引进行，才能保证不会把多字节字符切成半个。预算截断还要保证「没有内容就完全不出现」：候选为空、全部被过滤、或连标题都放不下时返回空串，绝不能只剩一个孤零零的标题头。",
+      "best_practice_learned": "给 prompt 拼可选区块时，把「区块生成」和「拼装」分成两个纯函数（build_persona_block / build_system_prompt），空区块时 system prompt 字节级等于旧值，这样无人格用户的行为可以被一条等值断言锁死。截断策略按优先级：整条 claim → 最后一句终止符 → 空白 → 硬切，并用省略号占位保证总长恰好不超过预算。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T01:28:30Z",
+    "task_description": "Task 11 复审修复：人格块补 conflicts（最低优先级、不许裁半对）、截断回退组合字符/ZWJ、去掉句号分支的中点下限、budget 强制转 int 并告警、测试隔离（uuid 邮箱、按 event 计数）",
+    "detours_and_failures": [
+      "初版把设计 §9.1 的可选 conflicts 段落漏掉：brief 的四条规则没列，但设计文档明确要求，说明「按 brief 做」不能替代「对照设计文档核对范围」。",
+      "全量测试偶发 claim/reaper 失败，最初归因为 testcontainer 时序；复审指出测试里 ReplyCandidate 全表计数和同秒重复邮箱都是可预防的隔离缺陷，说明「不稳定」应先排查自身测试写作，再归因环境。",
+      "caplog 抓不到告警，根因是 alembic 在测试进程里跑 fileConfig 且默认 disable_existing_loggers=True，把先创建的应用 logger 禁用了。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "截断文本时不能只按码点安全就结束：切割点若落在组合附加符号/变体选择符/ZWJ 之前或之后，会把一个可见字符拆成两半，追加省略号前必须把切点回退到完整字素边界。做字符预算时优先句末，再用空白，最后硬切；不要用「前半段」之类的下限把靠近开头的句号丢掉。",
+      "best_practice_learned": "可选区块要有明确优先级和预算顺序：claims 先写满，conflicts 最后且整对渲染，宁可丢提示也不把某一边裁掉。预算参数来自配置时要显式 int() 转换并在失败时告警，静默返回空会让「功能没生效」极难排查。测试隔离用 uuid 生成唯一键、断言按实体 id 过滤，不要对共享表做全表计数。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T01:47:43Z",
+    "task_description": "Task 12 用量统计：先调查三处 token 记录形态（event_analysis 一调用一行、reply_candidates 一调用多行整倍记录、人格蒸馏完全不记），选择新增 model_calls 表由网关每次成功调用写一行，新增 GET /api/usage?user_id=&from=&to= 按天/按任务类型汇总",
+    "detours_and_failures": [
+      "实现时在 Gateway.generate 里新增 `from app import usage`，同函数已有局部变量 `usage = body.get(\"usage\")`，局部变量遮蔽模块，4 个测试报 'dict' object has no attribute 'record_call'；把局部改名 usage_payload 后恢复。",
+      "测试辅助函数把 `today - timedelta(days=1).days` 当成日期运算（取了 timedelta 的 .days 再减 int），首次运行即报错；应直接对 date 做 timedelta 运算。",
+      "过程偏差：先写实现再补测试，未观察到真正的 red 状态（首次失败是实现 bug，不是缺失功能）。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "在已有函数里新增与常见局部变量同名的模块级导入（usage、config、task 之类）时，必须先扫一遍函数体内的同名局部赋值；宁可给局部变量改名，也不要用模块名做数据变量。日期加减只对同类型对象做：date ± timedelta，绝不把 timedelta.days 取出来当数字再加到 date 上。",
+      "best_practice_learned": "统计\"调用次数\"这类指标时，先确认业务表是\"一调用一行\"还是\"一调用多行\"：多行且每行带整调用 token 时 SUM 必然成倍。正确做法是把记账下沉到唯一调用入口（网关）并一调用写一行，业务表怎么写都影响不到口径；测试要显式断言\"3 行候选的 token 合计 69，而接口报 23\"，把陷阱固化成数字。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T02:59:17Z",
+    "task_description": "Super-agent V1 Task 13：最小前端（纯 HTML/CSS/JS 单页三视图），并补齐设计 §8 缺失的 GET /api/events 列表与详情接口",
+    "detours_and_failures": [
+      "任务简报假设 events.py 已有 list/detail 接口，实际只有 import；前端无法列出事件与查看分析，必须补两个 user-scoped GET 接口（含 analysis_status 与 has_candidates）。",
+      "预览工具的 in-app browser 未启用、Playwright MCP 被其他会话占用；最终写了一个同源反向代理挂到预览端口，才能真实点击页面完成验收。",
+      "DISTINCT ON 的 SQLAlchemy 写法触发弃用警告，改为按 id 倒序取首行折叠，消除告警。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要假设上游列出的接口已经存在：动手前逐个核对路由文件。前端依赖的读接口缺失时，要么补最小后端接口并加测试，要么明确报阻塞，不能靠前端拼不存在的 URL。任何轮询都必须有上限和停止条件（状态终态、最大时长、取消按钮），并在出错时停表，否则失败任务会无限转圈。",
+      "best_practice_learned": "无框架前端的正确切分是：render 只在导航时重建视图，轮询只更新区域，避免覆盖用户正在编辑的 textarea；异步 202 接口要保存 request_id/task_id、用令牌取消旧轮询，并在超时后显示“可能失败/仍在排队”的可操作提示。把前端挂到后端同源静态目录最省事；另起静态服务器时用 ?api= 覆盖并开 CORS。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T03:43:06Z",
+    "task_description": "Super-agent V1 Task 13 评审修复：reply/feedback 接口补 user_id 归属校验、关闭默认 allow-all CORS、前端四处调用补 user_id",
+    "detours_and_failures": [
+      "首版把 CORS 设为 allow_origins=['*']，而 replies/feedback 只按自增 id 取对象；两者叠加等于任何网页都能跨用户读写。新接口本身安全，反而掩盖了旧接口的缺口。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "不要在有自增 id、无鉴权的接口上开 allow-all CORS；也不要在只按 id 取对象的接口上假设“单用户所以安全”。每个对象查找都必须同时校验 user_id，缺失、软删除、他人对象统一 404，避免枚举。",
+      "best_practice_learned": "跨用户隔离复用同一个 _load_live_event(session, id, user_id) 模式；Location 头这类客户端会跟随的链接也要带身份参数。新增前端调用时逐条核对是否带 user_id，并用“他人 404 / 本人成功 / 缺参 422”三件套测试固定行为。CORS 默认关闭，需要时用 ALLOWED_ORIGINS 显式开启。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T04:38:40Z",
+    "task_description": "Super-agent V1 Task 14a：为 relay 的 duck-typed 队列补上 Redis 实现，新增 claim.claim_by_id，worker 改为队列优先、数据库轮询兜底",
+    "detours_and_failures": [
+      "首版把队列异常直接抛出，Redis 一挂 worker 就不再回退数据库轮询；评审指出“降级模式只在正常超时生效就不算降级”，已改为任何读失败都 warning 后回退 claim_next。",
+      "测试文件最初在模块顶层 import app.db，collection 阶段就因 DATABASE_URL 尚未设置而 ValidationError；改回项目既有写法，在需要时函数内 import SessionLocal。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "设计兜底路径时，异常路径必须与正常路径走同一个兜底：队列读失败、反序列化失败和读超时都应回退数据库轮询，不能让异常绕过降级。队列消息只能当提示，不能当权威：先 consume 拿到 id，再用条件 UPDATE claim_by_id 抢所有权，抢不到就静默跳过。worker 循环在阻塞等待前必须结束数据库事务，否则会长期占用连接池。测试模块不要顶层 import app.db/app.config，它们 import 时就要求 DATABASE_URL。",
+      "best_practice_learned": "按主键的条件 UPDATE 只要谓词与 claim_next 完全一致（status IN queued/retrying、lease 为空或已过期、attempts+1），本身就是原子的，不需要 SELECT FOR UPDATE 子查询；Redis 队列用 LPUSH/BRPOP，阻塞超时按秒向上取整且要避开 0（0 表示永久阻塞）；对外部资源的循环入口像 relay.run_once 一样显式拒绝带未提交事务的 session，并在无工作返回前 rollback。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T04:49:42.724287+00:00",
+    "task_description": "为 worker 补齐 Redis 队列消费，使 relay 的投递有实际消费者；设计约束为「队列消息只是提示，仍需条件更新原子领取」且必须保留数据库轮询兜底",
+    "detours_and_failures": "首版把兜底只挂在 consume() 返回 None（超时）这一条路上；consume 抛 ConnectionError 时会直接上抛，于是 Redis 故障时队列与数据库轮询两条路同时断，任务完全停止排空。评审指出后才补上「任何 Redis 异常均降级到轮询」。另外 poll miss 返回时事务仍开着，循环复用 session 会把事务和连接占住整个阻塞窗口。",
+    "self_improvement_takeaways": "写降级路径时，要把「触发降级的条件」和「降级路径本身的错误处理」分开想：只在 happy-path 的超时上降级，等于没有降级。凡是设计成「A 失败就退回 B」的地方，B 的入口必须捕获 A 的全部失败形态（连接错误、超时、脏数据解析失败），而不只是最常见的那一种。"
+  },
+  {
+    "timestamp": "2026-11-23T04:49:42.724399+00:00",
+    "task_description": "追查整套后端测试偶发 3-5 个失败（此前 Task 11 也遇到过一次，未能复现）",
+    "detours_and_failures": "先后怀疑过测试隔离、全局计数、并发竞态，连跑三次均通过所以搁置。真正根因由实现子代理测出：测试容器时钟比宿主稳定慢约 0.9 秒，而 test_claim / test_reaper 用「1 秒前」构造过期时间，margin 小于时钟偏差时这些用例就会翻转。",
+    "self_improvement_takeaways": "偶发失败在「连跑几次都过」时不能就此归档为环境噪音，应记录下当时的可疑文件清单，等下一次复现时用它缩小范围——这次正是因为两次失败都落在 test_claim/test_reaper，才让根因可被定位。另外：测试里凡是构造「相对当前时间」的边界值，margin 必须大于宿主与容器可能的时钟偏差，或直接由数据库时钟生成。"
+  },
+  {
+    "timestamp": "2026-11-23T05:13:58+0000",
+    "task_description": "Task 14 部署：compose/Caddyfile/备份脚本，以及 worker/relay 进程入口；构建镜像需解析 super-agent 之外的 mem-persona 可编辑路径依赖",
+    "detours_and_failures": "首次 docker compose build 失败：本机 Docker CLI 没有 buildx 插件，classic builder 不支持 additional_contexts。考虑过把父目录当 build context（会打包 3GB+ 邻接项目）和自建 .dockerignore（文件落到仓库外），最终安装 Homebrew docker-buildx 并软链到 ~/.docker/cli-plugins，按原设计构建成功。",
+    "self_improvement_takeaways": "镜像构建依赖仓库外同级目录时，优先用 buildx additional_contexts 而不是放大 build context；验证前先确认 docker buildx 是否可用，缺它就按官方方式装插件，不要为了迁就工具缺失去修改交付物结构。"
+  },
+  {
+    "timestamp": "2026-11-23T07:57:28Z",
+    "task_description": "Super-agent V1 收尾：四条验收缺口——(1) 已批准记忆进入生成 prompt 并写入 used_memory_ids（2000 字符预算、按记忆边界截断、记录实际发送的 id）、(2) 新增 MEM_LLM_TIMEOUT 环境变量、(3) 新增 DELETE /api/events/{id} 软删除、(4) 修正 reply_candidate 过期注释",
+    "detours_and_failures": [
+      "一次 Edit 把 old_string / new_string 写反，替换目标不存在导致失败；重读文件后按“old=现存原文”纠正。",
+      "记忆预算初版实现成“单条塞不下就在句中截断”，与 brief 明确的“在记忆边界截断、只记录存活的 id”不符；改为整条跳过并继续尝试更旧的短记忆。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "Edit 之前确认 old_string 是文件里真实存在的原文、new_string 才是替换内容；两者写反不报语义错只会静默失败，必须看返回结果而不是假设成功。截断/预算这类需求先逐字对照 brief 措辞（“在记忆边界截断”“只记录实际发送的 id”）再写算法，别把句子内截断当成等价实现。",
+      "best_practice_learned": "把审计字段和渲染结果放在同一个返回值里（build_memory_section 返回 (text, ids)），id 天然只会等于真正进入 prompt 的那几条，避免“记录了没发送”的审计谎言；预算逻辑做成独立纯函数并配单元测试，比只靠端到端断言更早暴露边界问题。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T16:30:00Z",
+    "task_description": "Super-agent V1 独立验收复跑：复跑 tests/e2e 的 19 条 §11 验收，逐条核对测试是否真的测了那句话，重写 docs/acceptance.md，并跑真实本地 Ollama。",
+    "detours_and_failures": [
+      "写临时 #10 探针时，为了构造“未批准记忆”而插入 approved_at=NULL 的行，触发 memories.approved_at 的 NOT NULL 约束失败；读 app/models/memory.py 确认该列非空（只有审批端点会建行），改为“短记忆+超预算巨型记忆”两条已批准行，删掉不可成立的“未批准行”用例。",
+      "临时探针第一次把超预算记忆写成 X*(budget+50) 并断言其文本不在 prompt，本身正确；失败原因是上面那条 NOT NULL，不是探针逻辑。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "写数据库探针前先读目标模型的列约束（这里 memories.approved_at NOT NULL），别假设能构造“半合法”状态——schema 不允许的状态不是测边界，是测错对象。判断“测试是否为空断言”时不要只看断言文本，要实测被断言对象的可观测性：alembic 的 fileConfig 默认禁用导入期 logger，caplog 抓不到 app.* 的记录，#11 的日志一半因此是 vacuous。",
+      "best_practice_learned": "验收的核心是“删掉功能测试还过不过”：#10 的 10a 只查 used_memory_ids，必须额外证明 memory 原文真的进了 prompt 且 id 精确等于实际发送项；10b 单独看恒过，需与 10a 合看。改动只在 docstring、断言没动，才能说明 pass 来自实现修复（c4f4995）而非测试放水。判定日志类验收要在被测 logger 上直挂 Handler 或先恢复 disabled，否则通过无意义。"
+    }
+  },
+  {
+    "timestamp": "2026-11-23T17:05:00Z",
+    "task_description": "super-agent V1 终审五项修复：失败任务日志、analysis_failed 重新分析路由+前端、used_memory_ids 接口暴露、distill_persona 提交例外说明、feedback 只在 accepted/edited 时入队。",
+    "detours_and_failures": [
+      "改 _queue_event_analysis 返回值时，第一次 Edit 只改了函数体没同步返回类型，第二处 Edit 又用旧的 ‘-> None’ 片段去匹配，短暂出现签名不一致的风险；靠立即回读文件确认没有重复定义后修正为 ‘-> Task’ 且 return create_task(...)。",
+      "Fix 1 的日志测试若直接用 caplog 会 vacuous：alembic 的 fileConfig(disable_existing_loggers=True) 已禁用 app.worker logger，改为在被测 logger 上直接挂 Handler 并 monkeypatch disabled=False。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "改函数签名（返回值/返回类型）时必须同时改函数体、类型注解和所有调用方，并立刻回读确认没有产生重复定义或旧签名残留；不要只改其中一处就当作完成。日志类断言永远不要只依赖 caplog——先确认目标 logger 未被 fileConfig 禁用，否则空捕获会让测试恒过。",
+      "best_practice_learned": "幂等键冲突时，“重置已有行”通常优于“往键里塞尝试序号”：键保持语义、历史留在同一行、不会无限累积任务行；但必须同时把 outbox 的 sent_at 清空，否则只靠 worker 的数据库轮询，延迟更高。新增重试路由时用 409 明确拒绝非目标状态，比默默接受更可诊断。"
+    }
+  }
+]

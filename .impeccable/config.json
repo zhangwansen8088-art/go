@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/style.css"
+        ],
+        "createdAt": "2026-11-23T03:03:38.222Z",
+        "reason": "user confirmed: .hint is a semantic status callout (10 uses in app.js for analyze-failed / waiting states), not a decorative card accent"
+      }
+    ]
+  }
+}
