@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Super-agent · V1 控制台</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Super-agent</span>
+        <span class="brand-sub">V1 控制台</span>
+      </div>
+      <div class="user-box">
+        <label for="user-id">用户 ID</label>
+        <input
+          id="user-id"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="例如 1"
+          aria-describedby="user-hint"
+        />
+        <button id="save-user" class="btn primary" type="button">使用</button>
+        <button id="clear-user" class="btn ghost" type="button" title="清除本地保存的用户 ID">
+          清除
+        </button>
+      </div>
+    </header>
+    <p id="user-hint" class="user-hint">
+      V1 没有登录：填写你的用户 ID，页面会记在本地，之后每个请求都用它。
+    </p>
+
+    <div id="banner" class="banner" role="status" hidden></div>
+
+    <nav class="tabs" aria-label="视图">
+      <button class="tab active" type="button" data-view="events">事件</button>
+      <button class="tab" type="button" data-view="persona">人格版本</button>
+    </nav>
+
+    <main id="app" class="app"></main>
+    <footer class="foot">
+      <span>单页控制台 · 无前端框架</span>
+      <span id="api-base"></span>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>

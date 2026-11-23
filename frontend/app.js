@@ -1,0 +1,1277 @@
+/* Super-agent V1 console — plain JS, no framework, no router.
+ *
+ * Three views in one page: the event list, one event's detail, and the
+ * persona versions. The two things that must never happen:
+ *   - a poll that spins forever after a task has failed, and
+ *   - an API error that is swallowed instead of shown.
+ * Every request is gated on a user id the user typed (V1 has no auth).
+ */
+(function () {
+  "use strict";
+
+  const USER_KEY = "super-agent:user-id";
+  const SOURCE_KEY = "super-agent:source-id";
+  const POLL_MS = 2000;
+  const CANDIDATE_WAIT_MS = 90 * 1000; // stop waiting for candidates after 90s
+  const PERSONA_WAIT_MS = 10 * 60 * 1000; // stop polling a distillation after 10min
+
+  // Same-origin by default (the backend serves frontend/). A dev server on
+  // another port can point at the API with ?api=http://host:port.
+  const query = new URLSearchParams(window.location.search);
+  const API_BASE = (query.get("api") || "").replace(/\/+$/, "");
+
+  const EVENT_STATUS = {
+    received: { label: "待分析", cls: "pending" },
+    analyzing: { label: "分析中", cls: "working" },
+    ready: { label: "已分析", cls: "done" },
+    analysis_failed: { label: "分析失败", cls: "failed" },
+  };
+  const VERSION_STATUS = {
+    building: { label: "构建中", cls: "building" },
+    ready: { label: "就绪", cls: "ready" },
+    failed: { label: "失败", cls: "failed" },
+  };
+  const ACTION_LABEL = {
+    accepted: "确认",
+    edited: "已修改",
+    rejected: "拒绝",
+    regenerated: "重新生成",
+  };
+  const ACTIVE_EVENT_STATUSES = new Set(["received", "analyzing"]);
+
+  const state = {
+    userId: readSaved(USER_KEY),
+    view: "events",
+    detailEventId: null,
+    timers: { events: null, detail: null, persona: null },
+    busy: { events: false, detail: false, persona: false },
+    candidateToken: 0, // bumping this cancels an in-flight candidate poll
+    personaWait: null, // { started, taskId, versionId, fingerprint }
+    feedback: new Map(), // candidateId -> recorded action
+    lastRequestIds: new Map(), // eventId -> latest generation request_id
+    expandedVersions: new Set(),
+    versionDetailHtml: new Map(),
+  };
+
+  /* ---------- tiny helpers ---------- */
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(
+      /[&<>"']/g,
+      (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+    );
+  }
+
+  function readSaved(key) {
+    try {
+      return (localStorage.getItem(key) || "").trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function writeSaved(key, value) {
+    try {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    } catch (_) {
+      /* private mode: the id just won't persist */
+    }
+  }
+
+  function fmtTime(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString("zh-CN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+
+  function elapsedSince(value) {
+    if (!value) return null;
+    const started = new Date(value).getTime();
+    if (Number.isNaN(started)) return null;
+    return Math.max(0, Math.round((Date.now() - started) / 1000));
+  }
+
+  function fmtSeconds(total) {
+    if (total == null) return "—";
+    if (total < 60) return total + " 秒";
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return s ? `${m} 分 ${s} 秒` : `${m} 分`;
+  }
+
+  /* ---------- banner + inline messages ---------- */
+
+  let bannerTimer = null;
+
+  function showBanner(message, kind, autoHide) {
+    const el = $("#banner");
+    if (!el) return;
+    el.hidden = false;
+    el.dataset.kind = kind || "info";
+    el.innerHTML = '<span class="banner-text"></span><button type="button" aria-label="关闭">×</button>';
+    el.querySelector(".banner-text").textContent = message;
+    el.querySelector("button").addEventListener("click", clearBanner);
+    if (bannerTimer) clearTimeout(bannerTimer);
+    if (autoHide !== false) {
+      bannerTimer = setTimeout(clearBanner, 6500);
+    }
+  }
+
+  function clearBanner() {
+    const el = $("#banner");
+    if (el) {
+      el.hidden = true;
+      el.textContent = "";
+      el.removeAttribute("data-kind");
+    }
+    if (bannerTimer) {
+      clearTimeout(bannerTimer);
+      bannerTimer = null;
+    }
+  }
+
+  function setMsg(id, text, kind) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text || "";
+    el.dataset.kind = kind || "info";
+  }
+
+  function setIndicator(id, text) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.innerHTML = text ? '<span class="spin"></span> ' + esc(text) : "";
+  }
+
+  /* ---------- timers (polling never runs unlimited) ---------- */
+
+  function startTimer(name, fn, ms, indicatorId) {
+    if (state.timers[name]) return;
+    if (indicatorId) setIndicator(indicatorId, "自动刷新中…");
+    state.timers[name] = setInterval(fn, ms);
+  }
+
+  function stopTimer(name, indicatorId) {
+    if (state.timers[name]) {
+      clearInterval(state.timers[name]);
+      state.timers[name] = null;
+    }
+    if (indicatorId) setIndicator(indicatorId, "");
+  }
+
+  function stopAllTimers() {
+    stopTimer("events", "events-poll");
+    stopTimer("detail", "detail-poll");
+    stopTimer("persona", "persona-poll");
+    state.candidateToken += 1;
+  }
+
+  /* ---------- HTTP ---------- */
+
+  async function api(path, options) {
+    options = options || {};
+    const init = { method: options.method || "GET", headers: {} };
+    if (options.json !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.json);
+    }
+    if (options.form !== undefined) {
+      init.body = options.form;
+    }
+
+    let response;
+    try {
+      response = await fetch(API_BASE + path, init);
+    } catch (err) {
+      throw new Error("无法连接后端：" + err.message);
+    }
+
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const data = await response.json();
+        detail = data && data.detail !== undefined ? data.detail : data;
+      } catch (_) {
+        try {
+          detail = await response.text();
+        } catch (__) {
+          detail = "";
+        }
+      }
+      if (Array.isArray(detail)) {
+        detail = detail.map((d) => d.msg || JSON.stringify(d)).join("；");
+      } else if (detail && typeof detail === "object") {
+        detail = JSON.stringify(detail);
+      }
+      const error = new Error(
+        "HTTP " + response.status + (detail ? "：" + detail : "")
+      );
+      error.status = response.status;
+      throw error;
+    }
+
+    if (response.status === 204) return null;
+    const text = await response.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  /* ---------- user id gate ---------- */
+
+  function parseUserId(raw) {
+    const value = String(raw || "").trim();
+    if (!/^\d+$/.test(value)) return null;
+    const n = Number(value);
+    return Number.isInteger(n) && n > 0 ? String(n) : null;
+  }
+
+  function applyUser() {
+    const input = $("#user-id");
+    const parsed = parseUserId(input.value);
+    if (!parsed) {
+      showBanner("用户 ID 必须是正整数。", "error", false);
+      input.focus();
+      return;
+    }
+    state.userId = parsed;
+    writeSaved(USER_KEY, parsed);
+    input.value = parsed;
+    showBanner("已使用用户 ID " + parsed + "。", "success");
+    stopAllTimers();
+    state.detailEventId = null;
+    render();
+  }
+
+  function clearUser() {
+    stopAllTimers();
+    state.userId = "";
+    state.detailEventId = null;
+    writeSaved(USER_KEY, "");
+    const input = $("#user-id");
+    if (input) input.value = "";
+    showBanner("已清除本地保存的用户 ID。", "info");
+    render();
+  }
+
+  // Every action funnels through this: no call is made without a user id.
+  function requireUserId() {
+    if (state.userId) return state.userId;
+    showBanner("请先在右上角填写并“使用”你的用户 ID，再操作。", "error", false);
+    const input = $("#user-id");
+    if (input) input.focus();
+    return null;
+  }
+
+  /* ---------- view shell ---------- */
+
+  function render() {
+    const app = $("#app");
+    if (!app) return;
+    if (!state.userId) {
+      app.innerHTML =
+        '<section class="panel"><div class="empty">请先在右上角填写并“使用”你的用户 ID。V1 的所有接口都需要它。</div></section>';
+      return;
+    }
+    if (state.view === "persona") {
+      renderPersonaView();
+      return;
+    }
+    if (state.detailEventId != null) {
+      renderDetailView();
+      return;
+    }
+    renderEventsView();
+  }
+
+  function switchView(view) {
+    if (view === state.view && state.detailEventId == null) return;
+    stopAllTimers();
+    state.view = view;
+    state.detailEventId = null;
+    $$(".tab").forEach((tab) =>
+      tab.classList.toggle("active", tab.dataset.view === view)
+    );
+    render();
+  }
+
+  /* ---------- events view ---------- */
+
+  function renderEventsView() {
+    stopTimer("persona", "persona-poll");
+    const savedSource = readSaved(SOURCE_KEY);
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>导入聊天记录</h2><span class="sub">单个文件 ≤ 5 MB</span></div>' +
+      '<div class="row">' +
+      '<div class="field"><label for="source-id">数据源 ID（source_id）</label>' +
+      '<input id="source-id" type="number" min="1" step="1" value="' +
+      esc(savedSource) +
+      '" /></div>' +
+      '<div class="field"><label for="import-file">导出文件</label>' +
+      '<input id="import-file" type="file" accept=".txt,text/plain" /></div>' +
+      '<button id="import-btn" class="btn primary" type="button">导入</button>' +
+      '<span id="import-msg" class="msg"></span>' +
+      "</div>" +
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>事件</h2><span class="sub" id="events-poll"></span>' +
+      '<button id="refresh-events" class="btn small" type="button">刷新</button></div>' +
+      '<div id="events-msg" class="msg"></div>' +
+      '<div id="event-list" class="event-list"><div class="empty">加载中…</div></div>' +
+      "</section>";
+
+    $("#import-btn").addEventListener("click", importFile);
+    $("#refresh-events").addEventListener("click", function () {
+      loadEvents();
+    });
+    $("#import-file").addEventListener("change", function () {
+      setMsg("import-msg", "", "info");
+    });
+    loadEvents();
+  }
+
+  async function importFile() {
+    if (!requireUserId()) return;
+    const sourceInput = $("#source-id");
+    const fileInput = $("#import-file");
+    const sourceId = Number(sourceInput.value);
+    if (!Number.isInteger(sourceId) || sourceId <= 0) {
+      setMsg("import-msg", "请填写正整数数据源 ID。", "error");
+      sourceInput.focus();
+      return;
+    }
+    if (!fileInput.files || fileInput.files.length === 0) {
+      setMsg("import-msg", "请选择要导入的文件。", "error");
+      return;
+    }
+
+    const button = $("#import-btn");
+    button.disabled = true;
+    setMsg("import-msg", "导入中…", "info");
+    const form = new FormData();
+    form.append("source_id", String(sourceId));
+    form.append("file", fileInput.files[0]);
+
+    try {
+      const data = await api("/api/events/import", { method: "POST", form: form });
+      writeSaved(SOURCE_KEY, String(sourceId));
+      setMsg(
+        "import-msg",
+        "导入完成：新增 " + data.imported + " 条，跳过 " + data.skipped + " 条。",
+        "success"
+      );
+      fileInput.value = "";
+      await loadEvents();
+    } catch (err) {
+      setMsg("import-msg", "导入失败：" + err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function loadEvents(options) {
+    const silent = !!(options && options.silent);
+    if (!requireUserId()) return;
+    if (state.busy.events) return;
+    const listEl = $("#event-list");
+    if (!listEl) return;
+
+    state.busy.events = true;
+    if (!silent) setMsg("events-msg", "", "info");
+    try {
+      const events = await api(
+        "/api/events?user_id=" + encodeURIComponent(state.userId)
+      );
+      if (!$("#event-list")) return; // navigated away mid-request
+      renderEvents(events);
+      const active = events.some((e) => ACTIVE_EVENT_STATUSES.has(e.status));
+      if (active) {
+        startTimer("events", function () {
+          loadEvents({ silent: true });
+        }, POLL_MS, "events-poll");
+      } else {
+        stopTimer("events", "events-poll");
+      }
+    } catch (err) {
+      // A failed list load must stop the poll, not hammer a broken backend.
+      stopTimer("events", "events-poll");
+      setMsg("events-msg", "加载事件失败：" + err.message, "error");
+    } finally {
+      state.busy.events = false;
+    }
+  }
+
+  function renderEvents(events) {
+    const listEl = $("#event-list");
+    if (!listEl) return;
+    if (!events.length) {
+      listEl.innerHTML =
+        '<div class="empty">还没有事件。用上面的导入框上传一份聊天导出。</div>';
+      return;
+    }
+    listEl.innerHTML = "";
+    events.forEach(function (event) {
+      const meta = EVENT_STATUS[event.status] || {
+        label: event.status,
+        cls: "pending",
+      };
+      const row = document.createElement("article");
+      row.className = "event-row";
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.innerHTML =
+        '<span class="badge ' +
+        esc(meta.cls) +
+        '">' +
+        esc(meta.label) +
+        "</span>" +
+        '<div class="event-main">' +
+        '<div class="event-sender">' +
+        esc(event.sender) +
+        ' <span class="event-meta">#' +
+        esc(event.id) +
+        "</span></div>" +
+        '<div class="event-preview">' +
+        esc(event.content_preview || "") +
+        "</div>" +
+        (event.analysis_summary
+          ? '<div class="event-meta">分析：' + esc(event.analysis_summary) + "</div>"
+          : "") +
+        "</div>" +
+        '<div class="event-side">' +
+        "<span>" +
+        esc(fmtTime(event.happened_at)) +
+        "</span>" +
+        '<span class="count-pill">候选 ' +
+        esc(event.candidate_count) +
+        "</span>" +
+        "</div>";
+      function open() {
+        openEvent(event.id);
+      }
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      });
+      listEl.appendChild(row);
+    });
+  }
+
+  /* ---------- event detail view ---------- */
+
+  function openEvent(id) {
+    if (!requireUserId()) return;
+    stopAllTimers();
+    state.detailEventId = id;
+    render();
+  }
+
+  function closeDetail() {
+    stopAllTimers();
+    state.detailEventId = null;
+    render();
+  }
+
+  function renderDetailView() {
+    const id = state.detailEventId;
+    $("#app").innerHTML =
+      '<div class="back-row">' +
+      '<button id="back-events" class="btn small" type="button">← 返回事件列表</button>' +
+      '<span class="sub" id="detail-poll"></span>' +
+      "</div>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2 id="detail-title">事件 #' +
+      esc(id) +
+      "</h2><span id=\"detail-status\"></span></div>" +
+      '<div id="detail-msg" class="msg"></div>' +
+      '<div class="detail-grid">' +
+      '<div id="detail-message"><div class="empty">加载中…</div></div>' +
+      '<div id="detail-analysis"></div>' +
+      '<div id="detail-generate"></div>' +
+      "</div>" +
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>候选回复</h2><span class="sub" id="candidates-poll"></span></div>' +
+      '<div id="candidates-msg" class="msg"></div>' +
+      '<div id="candidates" class="candidates"><div class="empty">加载中…</div></div>' +
+      "</section>";
+
+    $("#back-events").addEventListener("click", closeDetail);
+    loadDetail();
+    loadCandidates();
+  }
+
+  async function loadDetail(options) {
+    const silent = !!(options && options.silent);
+    if (!requireUserId()) return;
+    if (state.busy.detail) return;
+    const id = state.detailEventId;
+    if (id == null) return;
+
+    state.busy.detail = true;
+    if (!silent) setMsg("detail-msg", "", "info");
+    try {
+      const event = await api(
+        "/api/events/" +
+          encodeURIComponent(id) +
+          "?user_id=" +
+          encodeURIComponent(state.userId)
+      );
+      if (state.detailEventId !== id) return;
+      applyDetail(event);
+      if (ACTIVE_EVENT_STATUSES.has(event.status)) {
+        startTimer("detail", function () {
+          loadDetail({ silent: true });
+        }, POLL_MS, "detail-poll");
+      } else {
+        stopTimer("detail", "detail-poll");
+      }
+    } catch (err) {
+      stopTimer("detail", "detail-poll");
+      setMsg("detail-msg", "加载事件失败：" + err.message, "error");
+    } finally {
+      state.busy.detail = false;
+    }
+  }
+
+  function applyDetail(event) {
+    const status = EVENT_STATUS[event.status] || {
+      label: event.status,
+      cls: "pending",
+    };
+    $("#detail-title").textContent = "事件 #" + event.id + " · " + event.sender;
+    $("#detail-status").innerHTML =
+      '<span class="badge ' + esc(status.cls) + '">' + esc(status.label) + "</span>";
+
+    $("#detail-message").innerHTML =
+      '<dl class="kv">' +
+      "<dt>发送者</dt><dd>" +
+      esc(event.sender) +
+      "</dd>" +
+      "<dt>发生时间</dt><dd>" +
+      esc(fmtTime(event.happened_at)) +
+      "</dd>" +
+      "<dt>数据源</dt><dd>" +
+      esc(event.source_id) +
+      "</dd>" +
+      "<dt>候选数</dt><dd>" +
+      esc(event.candidate_count) +
+      "</dd>" +
+      "</dl>" +
+      '<div class="message-box" style="margin-top:10px">' +
+      esc(event.content) +
+      "</div>";
+
+    renderAnalysis(event);
+    renderGenerateArea(event);
+  }
+
+  function renderAnalysis(event) {
+    const el = $("#detail-analysis");
+    if (!el) return;
+    if (event.status === "received" || event.status === "analyzing") {
+      el.innerHTML =
+        '<div class="hint">事件还在分析中，分析完成后才能生成回复。页面每 ' +
+        POLL_MS / 1000 +
+        " 秒自动刷新。</div>";
+      return;
+    }
+    if (event.status === "analysis_failed") {
+      el.innerHTML =
+        '<div class="hint bad">分析失败，无法生成回复。请检查模型配置后重新导入这条事件。</div>';
+      return;
+    }
+    if (!event.has_analysis || !event.analysis) {
+      el.innerHTML = '<div class="hint warn">事件标记为已分析，但没有找到分析结果。</div>';
+      return;
+    }
+    const analysis = event.analysis;
+    el.innerHTML =
+      '<dl class="kv">' +
+      "<dt>摘要</dt><dd>" +
+      esc(analysis.summary) +
+      "</dd>" +
+      "<dt>意图</dt><dd>" +
+      esc(analysis.intent || "—") +
+      "</dd>" +
+      "<dt>模型</dt><dd>" +
+      esc(analysis.provider + " / " + analysis.model) +
+      "</dd>" +
+      "</dl>";
+  }
+
+  function renderGenerateArea(event) {
+    const el = $("#detail-generate");
+    if (!el) return;
+    const canGenerate = event.status === "ready";
+    let hint;
+    if (event.status === "received" || event.status === "analyzing") {
+      hint = "";
+    } else if (event.status === "analysis_failed") {
+      hint = "";
+    } else if (event.has_candidates) {
+      hint = '<div class="hint ok">已有候选回复，可继续生成一批新的。</div>';
+    } else {
+      hint = '<div class="hint">分析已完成，可以生成候选回复。</div>';
+    }
+    el.innerHTML =
+      hint +
+      '<div class="action-bar">' +
+      '<button id="generate-btn" class="btn primary" type="button"' +
+      (canGenerate ? "" : " disabled") +
+      ">生成候选回复</button>" +
+      '<button id="reload-candidates" class="btn small" type="button">刷新候选</button>' +
+      '<span id="generate-msg" class="msg"></span>' +
+      "</div>" +
+      '<div id="generate-request">' +
+      (state.lastRequestIds.has(event.id)
+        ? '<span class="request-id">request_id：' +
+          esc(state.lastRequestIds.get(event.id)) +
+          "</span>"
+        : "") +
+      "</div>";
+
+    $("#generate-btn").addEventListener("click", function () {
+      generateReplies(event.id);
+    });
+    $("#reload-candidates").addEventListener("click", function () {
+      // A manual refresh starts a clean state; drop a stale "cancelled" note.
+      setMsg("candidates-msg", "", "info");
+      loadCandidates();
+    });
+  }
+
+  async function loadCandidates() {
+    if (!requireUserId()) return;
+    const id = state.detailEventId;
+    if (id == null) return;
+    try {
+      const rows = await api(
+        "/api/events/" + encodeURIComponent(id) + "/replies"
+      );
+      if (state.detailEventId !== id) return;
+      renderCandidates(rows);
+    } catch (err) {
+      setMsg("candidates-msg", "加载候选失败：" + err.message, "error");
+    }
+  }
+
+  function renderCandidates(rows) {
+    const container = $("#candidates");
+    if (!container) return;
+    if (!rows.length) {
+      container.innerHTML =
+        '<div class="empty">还没有候选回复。分析完成后点上面的“生成候选回复”。</div>';
+      return;
+    }
+    container.innerHTML = "";
+    rows.forEach(function (candidate) {
+      const handled = state.feedback.get(candidate.id);
+      const card = document.createElement("article");
+      card.className = "candidate";
+      card.innerHTML =
+        '<div class="candidate-head"><span>#' +
+        esc(candidate.id) +
+        " · " +
+        esc(candidate.provider + "/" + candidate.model) +
+        " · " +
+        esc(fmtTime(candidate.created_at)) +
+        "</span></div>" +
+        '<div class="candidate-body">' +
+        esc(candidate.content) +
+        "</div>" +
+        '<textarea data-role="edit" aria-label="修改候选回复 #' +
+        esc(candidate.id) +
+        '">' +
+        esc(candidate.content) +
+        "</textarea>" +
+        '<div class="candidate-actions">' +
+        '<button class="btn ok small" type="button" data-action="accepted">确认</button>' +
+        '<button class="btn small" type="button" data-action="edited">保存修改</button>' +
+        '<button class="btn danger small" type="button" data-action="rejected">拒绝</button>' +
+        '<span class="candidate-feedback" data-role="feedback"></span>' +
+        "</div>";
+
+      const feedbackEl = card.querySelector('[data-role="feedback"]');
+      if (handled) {
+        feedbackEl.textContent = "已记录：" + (ACTION_LABEL[handled] || handled);
+        $$("button[data-action]", card).forEach(function (b) {
+          b.disabled = true;
+        });
+      } else {
+        $$("button[data-action]", card).forEach(function (button) {
+          button.addEventListener("click", function () {
+            submitFeedback(card, candidate.id, button.dataset.action);
+          });
+        });
+      }
+      container.appendChild(card);
+    });
+  }
+
+  function showCandidateFeedback(el, text, kind) {
+    if (!el) return;
+    el.textContent = text;
+    el.dataset.kind = kind === "error" ? "error" : "ok";
+  }
+
+  async function submitFeedback(card, candidateId, action) {
+    if (!requireUserId()) return;
+    const feedbackEl = card.querySelector('[data-role="feedback"]');
+    const textarea = card.querySelector('textarea[data-role="edit"]');
+    const buttons = $$("button[data-action]", card);
+
+    let finalContent;
+    if (action === "edited") {
+      finalContent = (textarea.value || "").trim();
+      if (!finalContent) {
+        // Block empty edits client-side; the API would 422 it too.
+        showCandidateFeedback(feedbackEl, "修改后的内容不能为空。", "error");
+        textarea.focus();
+        return;
+      }
+    }
+
+    buttons.forEach(function (b) {
+      b.disabled = true;
+    });
+    showCandidateFeedback(feedbackEl, "提交中…", "ok");
+    try {
+      const body = { candidate_id: candidateId, action: action };
+      if (action === "edited") body.final_content = finalContent;
+      await api("/api/feedback", { method: "POST", json: body });
+      state.feedback.set(candidateId, action);
+      showCandidateFeedback(
+        feedbackEl,
+        "已记录：" + (ACTION_LABEL[action] || action),
+        "ok"
+      );
+    } catch (err) {
+      showCandidateFeedback(feedbackEl, "提交失败：" + err.message, "error");
+      buttons.forEach(function (b) {
+        b.disabled = false;
+      });
+    }
+  }
+
+  async function generateReplies(eventId) {
+    if (!requireUserId()) return;
+    const button = $("#generate-btn");
+    if (button) button.disabled = true;
+    setMsg("generate-msg", "提交生成请求…", "info");
+    try {
+      const data = await api(
+        "/api/events/" + encodeURIComponent(eventId) + "/replies",
+        { method: "POST" }
+      );
+      setMsg("generate-msg", "", "info");
+      state.lastRequestIds.set(eventId, data.request_id);
+      const requestEl = $("#generate-request");
+      if (requestEl) {
+        requestEl.innerHTML =
+          '<span class="request-id">request_id：' + esc(data.request_id) + "</span>";
+      }
+
+      state.candidateToken += 1;
+      const token = state.candidateToken;
+      const container = $("#candidates");
+      if (container) {
+        container.innerHTML =
+          '<div class="hint" id="gen-wait">已提交生成请求，正在等待候选… <span class="spin"></span>' +
+          '<div class="request-id">request_id：' +
+          esc(data.request_id) +
+          "</div></div>" +
+          '<div class="action-bar"><button id="cancel-wait" class="btn small" type="button">取消等待</button></div>';
+        const cancel = $("#cancel-wait");
+        if (cancel) {
+          cancel.addEventListener("click", cancelCandidateWait);
+        }
+      }
+      setMsg("candidates-msg", "", "info");
+      pollGeneration(eventId, data.request_id, token, Date.now());
+    } catch (err) {
+      setMsg("generate-msg", "生成请求失败：" + err.message, "error");
+      if (button) button.disabled = false;
+    }
+  }
+
+  function cancelCandidateWait() {
+    state.candidateToken += 1;
+    setMsg("candidates-msg", "已取消等待。可点“刷新候选”查看结果。", "info");
+    const container = $("#candidates");
+    if (container) container.innerHTML = '<div class="empty">已取消等待。</div>';
+    const button = $("#generate-btn");
+    if (button) button.disabled = false;
+  }
+
+  // Poll one request id's candidates. Bounded: after CANDIDATE_WAIT_MS it
+  // stops with a visible explanation instead of spinning forever.
+  async function pollGeneration(eventId, requestId, token, started) {
+    async function tick() {
+      if (token !== state.candidateToken || state.detailEventId !== eventId) {
+        return;
+      }
+      try {
+        const rows = await api(
+          "/api/events/" +
+            encodeURIComponent(eventId) +
+            "/replies?request_id=" +
+            encodeURIComponent(requestId)
+        );
+        if (token !== state.candidateToken) return;
+        if (rows.length > 0) {
+          setMsg(
+            "candidates-msg",
+            "生成完成：本次得到 " + rows.length + " 条候选。",
+            "success"
+          );
+          const button = $("#generate-btn");
+          if (button) button.disabled = false;
+          await loadCandidates();
+          // Refresh the detail so the candidate count and hint stay accurate;
+          // the request_id is restored from state.lastRequestIds.
+          await loadDetail({ silent: true });
+          return;
+        }
+        const seconds = Math.round((Date.now() - started) / 1000);
+        if (Date.now() - started >= CANDIDATE_WAIT_MS) {
+          setMsg(
+            "candidates-msg",
+            "等待 " +
+              seconds +
+              " 秒仍没有候选。生成任务可能失败或仍在排队；可以点“刷新候选”，或重新生成。",
+            "error"
+          );
+          const button = $("#generate-btn");
+          if (button) button.disabled = false;
+          return;
+        }
+        const wait = $("#gen-wait");
+        if (wait) {
+          wait.innerHTML =
+            "正在等待候选…（已等待 " +
+            seconds +
+            " 秒 / 最多 " +
+            CANDIDATE_WAIT_MS / 1000 +
+            ' 秒）<span class="spin"></span><div class="request-id">request_id：' +
+            esc(requestId) +
+            "</div>";
+        }
+        setTimeout(tick, POLL_MS);
+      } catch (err) {
+        if (token !== state.candidateToken) return;
+        setMsg("candidates-msg", "查询候选失败：" + err.message, "error");
+        const button = $("#generate-btn");
+        if (button) button.disabled = false;
+      }
+    }
+    setTimeout(tick, 1200);
+  }
+
+  /* ---------- persona view ---------- */
+
+  function renderPersonaView() {
+    stopTimer("events", "events-poll");
+    stopTimer("detail", "detail-poll");
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>人格蒸馏</h2><span class="sub" id="persona-poll"></span></div>' +
+      '<p class="hint">需要至少 3 条已分析（ready）的事件。蒸馏是异步任务：提交后页面会自动轮询版本状态。</p>' +
+      '<div class="action-bar">' +
+      '<button id="distill-btn" class="btn primary" type="button">开始蒸馏</button>' +
+      '<button id="refresh-versions" class="btn small" type="button">刷新</button>' +
+      '<span id="distill-msg" class="msg"></span>' +
+      "</div>" +
+      '<div id="distill-task"></div>' +
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>版本列表</h2><span class="sub" id="versions-count"></span></div>' +
+      '<div id="persona-msg" class="msg"></div>' +
+      '<div id="version-list" class="version-list"><div class="empty">加载中…</div></div>' +
+      "</section>";
+
+    $("#distill-btn").addEventListener("click", distillPersona);
+    $("#refresh-versions").addEventListener("click", function () {
+      loadPersona();
+    });
+    loadPersona();
+  }
+
+  async function distillPersona() {
+    if (!requireUserId()) return;
+    const button = $("#distill-btn");
+    if (button) button.disabled = true;
+    setMsg("distill-msg", "提交蒸馏任务…", "info");
+    try {
+      const data = await api("/api/persona/distill", {
+        method: "POST",
+        json: { user_id: Number(state.userId) },
+      });
+      state.personaWait = {
+        started: Date.now(),
+        taskId: data.task_id,
+        versionId: data.version_id == null ? null : data.version_id,
+        fingerprint: data.material_fingerprint || null,
+      };
+      $("#distill-task").innerHTML =
+        '<span class="request-id">task_id：' +
+        esc(String(data.task_id)) +
+        "</span>";
+      setMsg(
+        "distill-msg",
+        "已排队蒸馏（材料 " + data.material_count + " 条）。正在轮询版本状态…",
+        "success"
+      );
+      await loadPersona();
+    } catch (err) {
+      setMsg("distill-msg", "蒸馏请求失败：" + err.message, "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function loadPersona(options) {
+    const silent = !!(options && options.silent);
+    if (!requireUserId()) return;
+    if (state.busy.persona) return;
+    state.busy.persona = true;
+    if (!silent) setMsg("persona-msg", "", "info");
+    try {
+      const versions = await api(
+        "/api/persona/versions?user_id=" + encodeURIComponent(state.userId)
+      );
+      if (!$("#version-list")) return;
+      renderVersions(versions);
+      updatePersonaPolling(versions);
+    } catch (err) {
+      stopTimer("persona", "persona-poll");
+      setMsg("persona-msg", "加载人格版本失败：" + err.message, "error");
+    } finally {
+      state.busy.persona = false;
+    }
+  }
+
+  function updatePersonaPolling(versions) {
+    const building = versions.some((v) => v.status === "building");
+    const wait = state.personaWait;
+
+    if (wait) {
+      const ours = versions.find(function (v) {
+        if (wait.versionId != null && v.id === wait.versionId) return true;
+        return wait.fingerprint && v.material_fingerprint === wait.fingerprint;
+      });
+      if (ours && ours.status !== "building") {
+        state.personaWait = null;
+        if (ours.status === "ready") {
+          showBanner("人格版本 #" + ours.id + " 已构建完成。", "success");
+        } else if (ours.status === "failed") {
+          showBanner(
+            "人格版本 #" + ours.id + " 构建失败：" + (ours.error || "未知错误"),
+            "error",
+            false
+          );
+        }
+      } else if (!ours && Date.now() - wait.started > PERSONA_WAIT_MS) {
+        state.personaWait = null;
+        stopTimer("persona", "persona-poll");
+        setMsg(
+          "persona-msg",
+          "已等待 10 分钟仍没有新版本。任务可能仍在排队，或在等待模型供应商限流后自动重试；请稍后点“刷新”。",
+          "error"
+        );
+        return;
+      }
+    }
+
+    if (state.personaWait || building) {
+      startTimer("persona", function () {
+        loadPersona({ silent: true });
+      }, POLL_MS, "persona-poll");
+    } else {
+      stopTimer("persona", "persona-poll");
+    }
+  }
+
+  function coverageLabel(coverage) {
+    if (coverage == null) return "—";
+    const n = Number(coverage);
+    if (!Number.isFinite(n)) return "—";
+    return (n <= 1 ? Math.round(n * 100) : Math.round(n)) + "%";
+  }
+
+  function renderVersions(versions) {
+    const listEl = $("#version-list");
+    if (!listEl) return;
+    const countEl = $("#versions-count");
+    if (countEl) countEl.textContent = "共 " + versions.length + " 个版本";
+    if (!versions.length) {
+      listEl.innerHTML =
+        '<div class="empty">还没有人格版本。准备至少 3 条 ready 事件后点“开始蒸馏”。</div>';
+      return;
+    }
+
+    // Newest version first.
+    const ordered = versions.slice().sort(function (a, b) {
+      return (b.version || 0) - (a.version || 0);
+    });
+    listEl.innerHTML = "";
+    ordered.forEach(function (v) {
+      const meta = VERSION_STATUS[v.status] || {
+        label: v.status,
+        cls: "pending",
+      };
+      const expanded = state.expandedVersions.has(v.id);
+      const buildingSeconds =
+        v.status === "building" ? elapsedSince(v.created_at) : null;
+      const card = document.createElement("article");
+      card.className = "version";
+      card.dataset.version = v.id;
+
+      let html =
+        '<div class="version-head">' +
+        '<span class="version-title">版本 #' +
+        esc(v.version) +
+        "</span>" +
+        '<span class="badge ' +
+        esc(meta.cls) +
+        '">' +
+        esc(meta.label) +
+        "</span>" +
+        (v.active ? '<span class="badge active">当前生效</span>' : "") +
+        "</div>" +
+        '<div class="version-meta">' +
+        "<span>材料 " +
+        esc(v.material_count) +
+        " 条</span>" +
+        "<span>覆盖 " +
+        esc(coverageLabel(v.coverage)) +
+        "</span>" +
+        "<span>创建 " +
+        esc(fmtTime(v.created_at)) +
+        "</span>" +
+        (v.finished_at
+          ? "<span>完成 " + esc(fmtTime(v.finished_at)) + "</span>"
+          : "") +
+        (buildingSeconds != null
+          ? "<span>已构建 " + esc(fmtSeconds(buildingSeconds)) + "</span>"
+          : "") +
+        "</div>";
+
+      if (v.error) {
+        html += '<div class="hint bad">错误：' + esc(v.error) + "</div>";
+      }
+      if (buildingSeconds != null && buildingSeconds > 60) {
+        // Distinguish "working" from "waiting for the provider": a task parked
+        // by a 429 stays building with no progress, so say so out loud.
+        html +=
+          '<div class="hint warn">仍在构建。若持续数分钟没有进展，可能是在等待模型供应商限流（429 后会自动重试，任务不会丢失）。</div>';
+      }
+
+      html +=
+        '<div class="version-actions">' +
+        '<button class="btn small" type="button" data-expand="' +
+        esc(v.id) +
+        '">' +
+        (expanded ? "收起结论" : "查看结论") +
+        "</button>" +
+        (v.status === "ready" && !v.active
+          ? '<button class="btn small primary" type="button" data-activate="' +
+            esc(v.id) +
+            '">使用这一版</button>'
+          : "") +
+        "</div>";
+
+      card.innerHTML = html;
+
+      const expandButton = card.querySelector('[data-expand="' + v.id + '"]');
+      if (expandButton) {
+        expandButton.addEventListener("click", function () {
+          toggleVersionDetail(v.id);
+        });
+      }
+      const activateButton = card.querySelector('[data-activate="' + v.id + '"]');
+      if (activateButton) {
+        activateButton.addEventListener("click", function () {
+          activateVersion(v.id);
+        });
+      }
+
+      if (expanded) {
+        const box = document.createElement("div");
+        box.className = "version-detail";
+        box.dataset.detailBox = v.id;
+        box.innerHTML =
+          state.versionDetailHtml.get(v.id) ||
+          '<div class="empty">展开以加载结论…</div>';
+        card.appendChild(box);
+      }
+
+      listEl.appendChild(card);
+    });
+  }
+
+  async function toggleVersionDetail(versionId) {
+    if (!requireUserId()) return;
+    const card = document.querySelector('[data-version="' + versionId + '"]');
+    if (!card) return;
+
+    if (state.expandedVersions.has(versionId)) {
+      state.expandedVersions.delete(versionId);
+      const box = card.querySelector('[data-detail-box="' + versionId + '"]');
+      if (box) box.remove();
+      const button = card.querySelector('[data-expand="' + versionId + '"]');
+      if (button) button.textContent = "查看结论";
+      return;
+    }
+
+    state.expandedVersions.add(versionId);
+    let box = card.querySelector('[data-detail-box="' + versionId + '"]');
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "version-detail";
+      box.dataset.detailBox = versionId;
+      card.appendChild(box);
+    }
+    const button = card.querySelector('[data-expand="' + versionId + '"]');
+    if (button) button.textContent = "收起结论";
+    box.innerHTML = '<div class="empty">加载中…</div>';
+
+    try {
+      const detail = await api(
+        "/api/persona/versions/" +
+          encodeURIComponent(versionId) +
+          "?user_id=" +
+          encodeURIComponent(state.userId)
+      );
+      const html = renderVersionDetail(detail);
+      state.versionDetailHtml.set(versionId, html);
+      box.innerHTML = html;
+    } catch (err) {
+      box.innerHTML =
+        '<div class="hint bad">加载版本详情失败：' + esc(err.message) + "</div>";
+    }
+  }
+
+  function renderVersionDetail(detail) {
+    const claims = detail.claims || [];
+    if (!claims.length) {
+      return '<div class="empty">该版本没有结论（claims 为空）。</div>';
+    }
+    const order = ["interaction", "personality", "procedure", "memory"];
+    const groups = new Map();
+    claims.forEach(function (claim) {
+      const key = claim.dimension || "other";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(claim);
+    });
+    const dimensions = order
+      .filter((d) => groups.has(d))
+      .concat(Array.from(groups.keys()).filter((d) => order.indexOf(d) === -1));
+
+    let html = "";
+    dimensions.forEach(function (dimension) {
+      html +=
+        '<div class="claim-group"><h4>' +
+        esc(dimension) +
+        "</h4><ul>";
+      groups.get(dimension).forEach(function (claim) {
+        const evidence = (claim.evidence_event_ids || []).length;
+        html +=
+          "<li>" +
+          esc(claim.text) +
+          ' <span class="event-meta">（' +
+          esc(claim.evidence_level || "?") +
+          " · 证据 " +
+          evidence +
+          " 条）</span></li>";
+      });
+      html += "</ul></div>";
+    });
+
+    const conflicts = detail.conflicts || [];
+    if (conflicts.length) {
+      html += '<div class="claim-group"><h4>未解决的冲突</h4><ul class="conflict-list">';
+      conflicts.forEach(function (conflict) {
+        html +=
+          "<li>" +
+          esc(conflict.a) +
+          " ↔ " +
+          esc(conflict.b) +
+          (conflict.note ? "（" + esc(conflict.note) + "）" : "") +
+          "</li>";
+      });
+      html += "</ul></div>";
+    }
+    return html;
+  }
+
+  async function activateVersion(versionId) {
+    if (!requireUserId()) return;
+    const buttons = $$('[data-activate="' + versionId + '"]');
+    buttons.forEach(function (b) {
+      b.disabled = true;
+    });
+    try {
+      await api(
+        "/api/persona/versions/" +
+          encodeURIComponent(versionId) +
+          "/activate",
+        { method: "POST", json: { user_id: Number(state.userId) } }
+      );
+      showBanner("已切换生效版本为 #" + versionId + "。", "success");
+      await loadPersona();
+    } catch (err) {
+      showBanner("切换版本失败：" + err.message, "error", false);
+      buttons.forEach(function (b) {
+        b.disabled = false;
+      });
+    }
+  }
+
+  /* ---------- boot ---------- */
+
+  function init() {
+    const input = $("#user-id");
+    if (input) input.value = state.userId || "";
+    const save = $("#save-user");
+    if (save) save.addEventListener("click", applyUser);
+    if (input) {
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") applyUser();
+      });
+    }
+    const clear = $("#clear-user");
+    if (clear) clear.addEventListener("click", clearUser);
+    $$(".tab").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        switchView(tab.dataset.view);
+      });
+    });
+    const apiBaseEl = $("#api-base");
+    if (apiBaseEl) {
+      apiBaseEl.textContent = API_BASE ? "API " + API_BASE : "同源 API";
+    }
+    render();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
