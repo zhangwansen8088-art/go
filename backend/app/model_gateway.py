@@ -347,6 +347,15 @@ class Gateway:
         try:
             body = response.json()
         except ValueError as exc:
+            # The provider answered (and billed) but the body is unusable, so
+            # usage is unknown: count the call with zero tokens rather than
+            # letting it vanish from the report.
+            usage.record_call(
+                provider=self.provider,
+                model=self.model,
+                input_tokens=0,
+                output_tokens=0,
+            )
             raise GatewayError("model response was not valid JSON") from exc
 
         choices = body.get("choices") or []

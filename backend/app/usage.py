@@ -40,21 +40,78 @@ Failure policy
 --------------
 
 Recording must never break a working model call: a database failure while
-inserting the accounting row is logged with a traceback and swallowed. The
-model result still returns. That is the only place an accounting error is
-allowed to be non-fatal — losing one row is better than failing a generation
-the user already paid for.
+inserting the accounting row is logged at ERROR and swallowed. The model
+result still returns. That is the only place an accounting error is allowed
+to be non-fatal — losing one row is better than failing a generation the user
+already paid for.
+
+But an under-count must not be *silent*: every swallowed failure increments
+:func:`recording_stats`' ``recording_failures``, and a model call made with no
+usage context (a workflow that forgot ``record_model_calls``) logs a WARNING
+and increments ``uncounted_calls``. ``GET /api/usage`` reports both counters,
+so a total that is too low is visibly flagged instead of looking fine. The
+counters are process-local by design (no extra table): a worker process's
+failures are in its logs, and the API response reflects the process serving
+it.
+
+Accounting starts at migration ``0007`` (``model_calls``). Business rows
+written before that migration are not reflected here; ``model_calls`` is the
+billing source of truth, while the business rows remain each workflow's own
+record.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+#: Failures and unattributed calls since process start (see the docstring).
+#: A lock, not a bare ``+=``: the gateway may be called from several threads.
+_stats_lock = threading.Lock()
+_recording_failures = 0
+_uncounted_calls = 0
+
+
+def recording_stats() -> dict[str, int]:
+    """How many calls this process could not count, and why.
+
+    ``recording_failures`` — the accounting insert failed (money spent, row
+    missing). ``uncounted_calls`` — the call was made outside a usage context,
+    so it had no owner to bill.
+    """
+    with _stats_lock:
+        return {
+            "recording_failures": _recording_failures,
+            "uncounted_calls": _uncounted_calls,
+        }
+
+
+def reset_stats() -> None:
+    """Zero the counters. Test support; never called by application code."""
+    global _recording_failures, _uncounted_calls
+    with _stats_lock:
+        _recording_failures = 0
+        _uncounted_calls = 0
+
+
+def _note_recording_failure() -> int:
+    global _recording_failures
+    with _stats_lock:
+        _recording_failures += 1
+        return _recording_failures
+
+
+def _note_uncounted_call() -> int:
+    global _uncounted_calls
+    with _stats_lock:
+        _uncounted_calls += 1
+        return _uncounted_calls
 
 
 @dataclass(frozen=True)
@@ -94,20 +151,29 @@ def record_call(
     """
     context = _current.get()
     if context is None:
-        logger.debug(
-            "model call outside a usage context; not recorded provider=%s model=%s",
+        # A workflow forgot record_model_calls: the call is real but has no
+        # owner. Count it so the under-count is visible, not just debug noise.
+        count = _note_uncounted_call()
+        logger.warning(
+            "model call outside a usage context; not recorded provider=%s "
+            "model=%s uncounted_calls=%d",
             provider,
             model,
+            count,
         )
         return
     try:
         _persist(context, provider, model, input_tokens, output_tokens)
     except Exception:  # pragma: no cover - exercised by the failure test
-        # Never fail a successful model call because accounting failed.
+        # Never fail a successful model call because accounting failed — but
+        # make the loss observable: the counter surfaces via /api/usage.
+        count = _note_recording_failure()
         logger.exception(
-            "could not record model call usage user_id=%s task_type=%s",
+            "could not record model call usage user_id=%s task_type=%s "
+            "recording_failures=%d",
             context.user_id,
             context.task_type,
+            count,
         )
 
 

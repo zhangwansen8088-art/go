@@ -325,6 +325,29 @@ def test_inverted_range_is_422(client, seeded_calls):
     assert resp.status_code == 422
 
 
+def test_range_longer_than_a_year_is_422(client, seeded_calls):
+    resp = client.get(
+        f"/api/usage?user_id={seeded_calls.user_id}"
+        "&from=2024-01-01&to=2026-11-30"
+    )
+    assert resp.status_code == 422
+
+
+def test_extreme_to_date_does_not_overflow(client, seeded_calls):
+    """``to=9999-12-31`` must not become a 500 via ``date + 1 day``."""
+    resp = client.get(
+        f"/api/usage?user_id={seeded_calls.user_id}"
+        "&from=9999-12-30&to=9999-12-31"
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [entry["date"] for entry in body["by_day"]] == [
+        "9999-12-30",
+        "9999-12-31",
+    ]
+    assert body["total_calls"] == 0
+
+
 def test_days_without_usage_are_reported_as_zero(client, seeded_calls):
     resp = client.get(
         f"/api/usage?user_id={seeded_calls.user_id}"
@@ -554,7 +577,8 @@ def test_event_analysis_records_one_call(client, monkeypatch):
 def test_gateway_call_without_a_usage_context_is_not_recorded(
     client, monkeypatch
 ):
-    """No context means no owner; the call is not attributed to a guessed user."""
+    """No context means no owner: not attributed, but counted as uncounted."""
+    usage.reset_stats()
     _mock_gateway(monkeypatch, lambda request: _chat_response("ok"))
 
     model_gateway.generate("system", "user")
@@ -565,6 +589,64 @@ def test_gateway_call_without_a_usage_context_is_not_recorded(
         assert session.execute(
             select(func.count()).select_from(ModelCall)
         ).scalar_one() == 0
+
+    assert usage.recording_stats()["uncounted_calls"] == 1
+    resp = client.get(f"/api/usage?user_id=1&{_today_range()}").json()
+    assert resp["uncounted_calls"] == 1
+    assert resp["recording_failures"] == 0
+
+
+def test_recording_failure_is_visible_in_the_usage_response(
+    client, monkeypatch
+):
+    """A swallowed accounting failure must flag the totals, not hide in a log."""
+    usage.reset_stats()
+    _mock_gateway(monkeypatch, lambda request: _chat_response("still works"))
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("accounting database down")
+
+    monkeypatch.setattr(usage, "_persist", broken)
+
+    with usage.record_model_calls(424242, "event_analysis"):
+        result = model_gateway.generate("system", "user")
+    assert result.content == "still works"  # the model call is unaffected
+
+    resp = client.get(f"/api/usage?user_id=424242&{_today_range()}").json()
+    assert resp["total_calls"] == 0
+    assert resp["recording_failures"] == 1
+    assert resp["uncounted_calls"] == 0
+
+
+def test_non_json_success_body_is_counted_with_zero_tokens(
+    client, monkeypatch
+):
+    """The provider answered (and billed); the call must still be counted."""
+    from app.db import SessionLocal
+
+    usage.reset_stats()
+    with SessionLocal() as session:
+        user = User(email="non-json-usage@example.com")
+        session.add(user)
+        session.commit()
+        user_id = user.id
+
+    _mock_gateway(
+        monkeypatch,
+        lambda request: httpx.Response(200, text="this is not json"),
+    )
+
+    with pytest.raises(model_gateway.GatewayError):
+        with usage.record_model_calls(user_id, "event_analysis"):
+            model_gateway.generate("system", "user")
+
+    rows = _usage_rows(user_id)
+    assert len(rows) == 1
+    assert (rows[0].input_tokens, rows[0].output_tokens) == (0, 0)
+
+    resp = client.get(f"/api/usage?user_id={user_id}&{_today_range()}").json()
+    assert resp["total_calls"] == 1
+    assert resp["total_input_tokens"] == 0
 
 
 def test_failed_provider_response_is_not_recorded(client, monkeypatch):
