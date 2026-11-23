@@ -11,7 +11,9 @@
 #
 # Both projects must be checked out side by side for the build to work.
 
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS build
+# Pinned: the uv version is what reads uv.lock (revision 5). Bump together
+# with the lockfile.
+FROM ghcr.io/astral-sh/uv:0.9.30-python3.12-bookworm-slim AS build
 
 # Use the interpreter that ships with the uv image; never download another.
 ENV UV_COMPILE_BYTECODE=1 \
