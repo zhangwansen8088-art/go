@@ -16,12 +16,14 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.data_sources import router as data_sources_router
 from app.api.events import router as events_router
 from app.api.feedback import router as feedback_router
 from app.api.memories import router as memories_router
 from app.api.persona import router as persona_router
 from app.api.replies import router as replies_router
 from app.api.usage import router as usage_router
+from app.api.users import router as users_router
 from app.config import settings
 from app.db import SessionLocal
 
@@ -61,6 +63,8 @@ def create_app() -> FastAPI:
     app.include_router(memories_router)
     app.include_router(persona_router)
     app.include_router(usage_router)
+    app.include_router(users_router)
+    app.include_router(data_sources_router)
 
     @app.get("/health")
     def health() -> dict[str, str]:
