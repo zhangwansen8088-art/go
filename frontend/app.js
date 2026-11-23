@@ -329,6 +329,10 @@
       renderPersonaView();
       return;
     }
+    if (state.view === "memories") {
+      renderMemoriesView();
+      return;
+    }
     if (state.detailEventId != null) {
       renderDetailView();
       return;
@@ -1054,6 +1058,117 @@
       }
     }
     setTimeout(tick, 1200);
+  }
+
+  /* ---------- memories view ---------- */
+
+  function renderMemoriesView() {
+    stopTimer("events", "events-poll");
+    stopTimer("detail", "detail-poll");
+    stopTimer("persona", "persona-poll");
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>待审核的记忆</h2>' +
+      '<span class="sub" id="memories-count"></span>' +
+      '<button id="refresh-memories" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">这些是从你的聊天里整理出的候选记忆。批准后会写入长期记忆，并在之后的回复里被当作已知事实使用；拒绝则不保存，同样的内容日后还可以再被提出。</p>' +
+      '<div id="memories-msg" class="msg"></div>' +
+      '<div id="memory-list" class="version-list"><div class="empty">加载中…</div></div>' +
+      "</section>";
+
+    $("#refresh-memories").addEventListener("click", function () {
+      loadMemories();
+    });
+    loadMemories();
+  }
+
+  async function loadMemories() {
+    if (!requireUserId()) return;
+    const list = $("#memory-list");
+    if (!list) return;
+
+    let proposals;
+    try {
+      proposals = await api(
+        "/api/memories/proposals?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      list.innerHTML = '<div class="empty">加载失败：' + esc(err.message) + "</div>";
+      return;
+    }
+
+    const count = $("#memories-count");
+    if (count) count.textContent = proposals.length ? proposals.length + " 条待审核" : "";
+
+    if (!proposals.length) {
+      list.innerHTML =
+        '<div class="empty">没有待审核的候选记忆。记录一条反馈（接受或修改）后，系统会异步整理出候选。</div>';
+      return;
+    }
+
+    list.innerHTML = proposals
+      .map(function (p) {
+        return (
+          '<article class="version">' +
+          '<div class="memory-text">' +
+          esc(p.content) +
+          "</div>" +
+          '<div class="version-meta">' +
+          "<span>候选 #" + esc(p.id) + "</span>" +
+          "<span>来源事件 " + esc((p.source_event_ids || []).length) + " 条</span>" +
+          "<span>" + esc(fmtTime(p.created_at)) + "</span>" +
+          "</div>" +
+          '<div class="action-bar">' +
+          '<button class="btn primary" type="button" data-review="approved" data-id="' +
+          esc(p.id) +
+          '">批准</button>' +
+          '<button class="btn ghost" type="button" data-review="rejected" data-id="' +
+          esc(p.id) +
+          '">拒绝</button>' +
+          "</div>" +
+          "</article>"
+        );
+      })
+      .join("");
+
+    list.querySelectorAll("button[data-review]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        reviewProposal(Number(button.dataset.id), button.dataset.review);
+      });
+    });
+  }
+
+  async function reviewProposal(proposalId, action) {
+    if (!requireUserId()) return;
+    const buttons = $$('#memory-list button[data-id="' + proposalId + '"]');
+    buttons.forEach(function (b) {
+      b.disabled = true;
+    });
+    setMsg(
+      "memories-msg",
+      action === "approved" ? "批准中…" : "拒绝中…",
+      "info"
+    );
+
+    try {
+      const data = await api("/api/memories/proposals/" + proposalId + "/review", {
+        method: "POST",
+        json: { action: action, user_id: Number(state.userId) },
+      });
+      setMsg(
+        "memories-msg",
+        action === "approved"
+          ? "已批准，写入长期记忆（memory #" + data.memory_id + "）。"
+          : "已拒绝，这条候选不会保存。",
+        "success"
+      );
+      loadMemories();
+    } catch (err) {
+      setMsg("memories-msg", "操作失败：" + err.message, "error");
+      buttons.forEach(function (b) {
+        b.disabled = false;
+      });
+    }
   }
 
   /* ---------- persona view ---------- */

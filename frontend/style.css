@@ -211,6 +211,12 @@ body {
   align-items: flex-start;
 }
 
+/* A `display` rule above would otherwise defeat the `hidden` attribute and
+   leave a 22px empty strip where the banner sits. */
+.banner[hidden] {
+  display: none;
+}
+
 .banner[data-kind="error"] {
   border-color: #e8c4c0;
   background: var(--bad-soft);
@@ -687,6 +693,15 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+
+/* A memory proposal's body: user-facing text that may wrap over several lines. */
+.memory-text {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  margin-bottom: 8px;
 }
 
 .version-title {
