@@ -250,5 +250,18 @@ def _record_failure(
     landed = session.execute(
         select(Task.status).where(Task.id == task_id)
     ).scalar_one()
+    # A failed task is otherwise invisible: ``tasks.error`` is the only record
+    # of it and no router exposes tasks, so ``docker compose logs worker``
+    # would show nothing for a permanently stuck ``reply_generation`` or
+    # ``memory_proposal``. Log the classification outcome here. Only the
+    # exception *class* is named — never its message, the task payload or any
+    # model content — so this line is safe to emit unconditionally.
+    logger.warning(
+        "task %s (%s) failed with %s; status=%s",
+        task_id,
+        task.task_type,
+        type(exc).__name__,
+        landed,
+    )
     if landed == "failed":
         orchestrator.on_failure(session, task)

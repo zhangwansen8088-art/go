@@ -16,6 +16,7 @@ same reason ``test_claim.py`` does: ``claim_by_id`` is a real conditional
 UPDATE and SQLite cannot stand in for it.
 """
 
+import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -388,6 +389,82 @@ def test_process_one_refuses_a_session_with_uncommitted_work(
     session.rollback()
     with _other_session() as check:
         assert check.query(Task).count() == 0
+
+
+# --------------------------------------------------------------------------
+# a failed task is logged (otherwise a failure is invisible in worker logs)
+# --------------------------------------------------------------------------
+
+
+class _RetryableBoom(Exception):
+    retryable = True
+
+
+class _PermanentBoom(Exception):
+    retryable = False
+
+
+def _capture_worker_logs(monkeypatch):
+    """Collect ``app.worker`` records even after alembic disables its logger.
+
+    ``alembic/env.py`` calls ``fileConfig(disable_existing_loggers=True)``,
+    which switches off the already-imported ``app.worker`` logger, so a bare
+    ``caplog`` would see nothing and the assertion would be vacuous.
+    """
+    worker_logger = logging.getLogger("app.worker")
+    monkeypatch.setattr(worker_logger, "disabled", False)
+    records: list[logging.LogRecord] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    handler = Capture(level=logging.WARNING)
+    worker_logger.addHandler(handler)
+    # Restore the logger's own level after the test (monkeypatch also restores
+    # ``disabled``); the handler is removed by the caller.
+    monkeypatch.setattr(worker_logger, "level", worker_logger.level)
+    worker_logger.setLevel(logging.WARNING)
+    return worker_logger, handler, records
+
+
+@pytest.mark.parametrize(
+    "exc, expected_status",
+    [
+        (_RetryableBoom("upstream 503"), "retrying"),
+        (_PermanentBoom("bad payload"), "failed"),
+    ],
+    ids=["retryable-landing-retrying", "permanent-landing-failed"],
+)
+def test_a_failed_task_logs_its_id_and_landing_status(
+    alembic_runner, session, monkeypatch, exc, expected_status
+):
+    """The ordinary retry/failure paths must emit a log line naming the task.
+
+    ``tasks.error`` is the only other trace and no router exposes tasks, so
+    without this an operator sees nothing in ``docker compose logs worker``.
+    """
+    alembic_runner.upgrade("head")
+    task_id = _new_task(session)
+
+    logger, handler, records = _capture_worker_logs(monkeypatch)
+
+    def failing_handler(s, t):
+        raise exc
+
+    try:
+        assert worker.process_one(session, "w1", failing_handler) is True
+    finally:
+        logger.removeHandler(handler)
+
+    messages = [record.getMessage() for record in records]
+    assert any(
+        str(task_id) in message and expected_status in message
+        for message in messages
+    ), messages
+    # The exception class is named; its message must not leak.
+    assert any(type(exc).__name__ in message for message in messages), messages
+    assert str(exc) not in "\n".join(messages)
 
 
 # --------------------------------------------------------------------------
