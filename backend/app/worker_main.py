@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import socket
 import time
 
@@ -84,11 +85,23 @@ def _connect_queue() -> RedisQueue | None:
     return queue
 
 
+def _raise_keyboard_interrupt(signum: int, frame: object) -> None:
+    """Turn SIGTERM into the same path Ctrl-C takes.
+
+    ``docker stop`` sends SIGTERM, whose default action kills the process
+    mid-iteration without running the ``except KeyboardInterrupt`` branch.
+    ``process_one`` owns and rolls back its transaction either way, but an
+    operator expects the "stopped" line.
+    """
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
     idle = _positive_float("WORKER_IDLE_SECONDS", DEFAULT_IDLE_SECONDS)
     reconnect_every = _positive_float(
         "WORKER_RECONNECT_SECONDS", DEFAULT_RECONNECT_SECONDS
@@ -124,8 +137,8 @@ def main() -> None:
                         "the queue"
                     )
                 next_connect = time.monotonic() + reconnect_every
-    except KeyboardInterrupt:  # ``docker stop`` sends SIGTERM (default exit);
-        logger.info("worker %s stopped", worker_id)  # Ctrl-C lands here.
+    except KeyboardInterrupt:  # a SIGTERM handler raises this (see above)
+        logger.info("worker %s stopped", worker_id)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import time
 
 from app import relay
@@ -85,11 +86,23 @@ def _reap_once() -> None:
         logger.info("reaped %d expired task lease(s)", reaped)
 
 
+def _raise_keyboard_interrupt(signum: int, frame: object) -> None:
+    """Turn SIGTERM into the same path Ctrl-C takes.
+
+    ``docker stop`` sends SIGTERM, whose default action kills the process
+    mid-iteration without running the ``except KeyboardInterrupt`` branch.
+    The transaction would roll back and the reaper would recover the lease
+    either way, but an operator expects to see the "stopped" line.
+    """
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
     poll = _positive_float("RELAY_POLL_INTERVAL_SECONDS", DEFAULT_POLL_SECONDS)
     reap_every = _positive_float("RELAY_REAP_INTERVAL_SECONDS", DEFAULT_REAP_SECONDS)
     queue = RedisQueue.from_settings()
@@ -118,14 +131,16 @@ def main() -> None:
                     )
                 reachable = healthy
 
-            if not healthy:
-                time.sleep(poll)
-                continue
+            if healthy:
+                _run_round(queue)
 
-            if _run_round(queue) == 0:
-                time.sleep(poll)
-    except KeyboardInterrupt:  # ``docker stop`` sends SIGTERM (default exit);
-        logger.info("relay stopped")  # Ctrl-C lands here.
+            # Unconditional floor sleep, whatever the round returned. A round
+            # that "published" while individual rows failed (Redis answers
+            # PING but rejects writes) returns a positive count; keying the
+            # sleep on the count would spin at full CPU until rows park.
+            time.sleep(poll)
+    except KeyboardInterrupt:  # a SIGTERM handler raises this (see below)
+        logger.info("relay stopped")
 
 
 if __name__ == "__main__":

@@ -12,7 +12,20 @@ layer. See `docs/V1-设计.md` and `docs/plans/`.
 
 ## Prerequisites
 
-- Docker with Compose v2 (`docker compose version`).
+- Docker with Compose v2 (`docker compose version`) **and the buildx plugin /
+  BuildKit** — `docker buildx version` must work. The build resolves the
+  mem-persona sibling with `additional_contexts`, which only BuildKit supports;
+  a CLI-only or Colima install without the plugin falls back to the classic
+  builder and fails with `the classic builder doesn't support additional
+  contexts`. One-line fix on macOS/Homebrew:
+
+  ```bash
+  brew install docker-buildx && \
+    ln -sf /opt/homebrew/bin/docker-buildx ~/.docker/cli-plugins/docker-buildx
+  ```
+
+  (or add `/opt/homebrew/lib/docker/cli-plugins` to `cliPluginsExtraDirs` in
+  `~/.docker/config.json`).
 - **`mem-persona` checked out next to this project.** `backend/pyproject.toml`
   depends on it as an editable path dependency (`../../记忆与人格蒸馏`), so the
   two repositories must sit side by side:
@@ -53,6 +66,13 @@ Services:
 | `postgres` | database, named volume `pgdata` |
 | `redis` | queue, AOF persistence, named volume `redisdata` |
 
+The `relay` process owns **two** periodic jobs: outbox delivery and
+expired-lease recovery. One process lifetime therefore governs both — a
+stalled relay also delays lease recovery. Accepted for V1; it is also what
+keeps lease recovery running while Redis is unreachable (the reaper does not
+need the queue). Running more than one relay replica is safe for delivery
+(`FOR UPDATE SKIP LOCKED`) and for the reaper (a conditional UPDATE).
+
 **TLS:** the API publishes no host port. Exposing it without TLS is a
 deliberate non-goal — V1 has no authentication and object ids are enumerable,
 so plain HTTP on the internet is never a supported configuration. Caddy
@@ -74,7 +94,8 @@ scripts/backup.sh
 # cron, hourly at :17 (same convention as the other servers):
 17 * * * * cd /path/to/super-agent && BACKUP_DIR=/srv/backups scripts/backup.sh
 
-# restore:
+# restore (nothing exports .env for you — source it first):
+set -a; . ./.env; set +a
 gunzip -c backups/super-agent-<stamp>.sql.gz \
   | docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
 ```
