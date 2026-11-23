@@ -101,6 +101,10 @@ def list_replies(
             "content": row.content,
             "provider": row.provider,
             "model": row.model,
+            # Which approved memories the generation prompt actually carried,
+            # so the memory→reply trace is auditable through the API and not
+            # only by querying the row (design §11.10).
+            "used_memory_ids": row.used_memory_ids,
             "created_at": row.created_at,
         }
         for row in rows
