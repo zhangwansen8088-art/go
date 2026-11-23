@@ -5,6 +5,7 @@ from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
 from app.models.memory import Memory
 from app.models.memory_proposal import MemoryProposal
+from app.models.model_call import ModelCall
 from app.models.persona import (
     PersonaClaim,
     PersonaClaimEvidence,
@@ -24,6 +25,7 @@ __all__ = [
     "EventAnalysis",
     "Memory",
     "MemoryProposal",
+    "ModelCall",
     "Outbox",
     "PersonaClaim",
     "PersonaClaimEvidence",

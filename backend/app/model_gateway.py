@@ -22,7 +22,11 @@ behaviour the pipeline depends on:
   Without that split the worker retries a malformed payload three times and
   masks a programming error as transient.
 * **Usage is accounted.** Every :class:`ModelResult` carries ``input_tokens``
-  and ``output_tokens`` from the API response.
+  and ``output_tokens`` from the API response, and every answered call is
+  written to ``model_calls`` through :mod:`app.usage` — one row per call, no
+  matter how many business rows the caller writes. A workflow declares the
+  paying user and task type with ``usage.record_model_calls(...)`` around its
+  model calls.
 
 Logging discipline: only provider, model, token counts and latency are
 logged. The API key, the prompt bodies and the response body never are.
@@ -42,6 +46,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
+
+from app import usage
 
 logger = logging.getLogger(__name__)
 
@@ -351,9 +357,9 @@ class Gateway:
         )
         content = _extract_content(message) if isinstance(message, dict) else ""
 
-        usage = body.get("usage") or {}
-        input_tokens = int(usage.get("prompt_tokens") or 0)
-        output_tokens = int(usage.get("completion_tokens") or 0)
+        usage_payload = body.get("usage") or {}
+        input_tokens = int(usage_payload.get("prompt_tokens") or 0)
+        output_tokens = int(usage_payload.get("completion_tokens") or 0)
         model = body.get("model") or self.model
 
         logger.info(
@@ -364,6 +370,16 @@ class Gateway:
             input_tokens,
             output_tokens,
             latency_ms,
+        )
+
+        # Account the call before validating the content: the provider
+        # answered and the tokens were spent even when the content turns out
+        # to be empty and is rejected below. One call, one row.
+        usage.record_call(
+            provider=self.provider,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
         )
 
         if not content.strip():

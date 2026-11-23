@@ -33,7 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app import model_gateway
+from app import model_gateway, usage
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
@@ -437,10 +437,11 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
     analysis = _latest_analysis(session, event.id)
     persona_block = build_persona_block(session, event.user_id)
 
-    result = model_gateway.generate(
-        build_system_prompt(persona_block),
-        build_user_prompt(event, analysis),
-    )
+    with usage.record_model_calls(event.user_id, "reply_generation"):
+        result = model_gateway.generate(
+            build_system_prompt(persona_block),
+            build_user_prompt(event, analysis),
+        )
     candidates = parse_candidates(result.content)
 
     candidate_ids: list[int] = []

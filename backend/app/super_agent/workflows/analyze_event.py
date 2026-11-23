@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app import model_gateway
+from app import model_gateway, usage
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
@@ -182,10 +182,11 @@ def run(session: Session, task: Task) -> AnalysisResult:
     event = _load_event(session, task)
     version = _pipeline_version(task)
 
-    result = model_gateway.generate(
-        SYSTEM_PROMPT,
-        build_user_prompt(event),
-    )
+    with usage.record_model_calls(event.user_id, "event_analysis"):
+        result = model_gateway.generate(
+            SYSTEM_PROMPT,
+            build_user_prompt(event),
+        )
     summary, intent = parse_analysis(result.content)
 
     stmt = (

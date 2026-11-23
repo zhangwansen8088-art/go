@@ -46,7 +46,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import persona_store
+from app import persona_store, usage
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.persona import PersonaVersion
@@ -446,9 +446,14 @@ def run_distill(
     # 3. Model calls with no transaction open, heartbeat before each one.
     try:
         if material:
-            per_dimension, _all_claims, conflicts, coverage = _distill(
-                gateway, material, before_model_call=renew_or_abort
-            )
+            # Every completion inside _distill is one real call: four
+            # dimension passes plus the conflict pass (only when claims
+            # exist). Each one is accounted separately; a retried build
+            # counts its calls again because they were made again.
+            with usage.record_model_calls(user_id, "persona_distillation"):
+                per_dimension, _all_claims, conflicts, coverage = _distill(
+                    gateway, material, before_model_call=renew_or_abort
+                )
         else:
             per_dimension, conflicts, coverage = {}, [], 0.0
     except LeaseLost:

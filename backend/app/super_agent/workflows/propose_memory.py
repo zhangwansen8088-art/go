@@ -35,7 +35,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app import model_gateway
+from app import model_gateway, usage
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.memory_proposal import MemoryProposal
@@ -212,10 +212,11 @@ def run(session: Session, task: Task) -> ProposalResult:
     feedback, event = _load_feedback(session, task)
     version = _extractor_version(task)
 
-    result = model_gateway.generate(
-        SYSTEM_PROMPT,
-        build_user_prompt(feedback, event),
-    )
+    with usage.record_model_calls(event.user_id, "memory_proposal"):
+        result = model_gateway.generate(
+            SYSTEM_PROMPT,
+            build_user_prompt(feedback, event),
+        )
     memory, suggested_ids = parse_proposal(result.content)
 
     proposal_ids: list[int] = []
