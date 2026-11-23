@@ -782,6 +782,80 @@ def test_memory_section_uses_newest_first(alembic_runner, session):
     assert section.index("较新的记忆") < section.index("较旧的记忆")
 
 
+def test_relevant_memory_is_promoted_over_a_newer_unrelated_one(
+    alembic_runner, session
+):
+    """With a query, overlap beats recency — that is the point of ranking."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    relevant_old = _make_memory(
+        session,
+        event.user_id,
+        "外婆爱吃甜食，尤其是桂花糕",
+        approved_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    )
+    newer_other = _make_memory(
+        session,
+        event.user_id,
+        "外婆每天早起去公园走路",
+        approved_at=datetime(2024, 6, 1, tzinfo=timezone.utc),
+    )
+    session.commit()
+
+    section, ids = build_memory_section(
+        session, event.user_id, query="外婆说想吃桂花糕，我周末带点过去"
+    )
+
+    assert ids == [relevant_old.id, newer_other.id]
+    assert section.index("桂花糕") < section.index("公园")
+
+
+def test_unmatched_memories_still_fill_the_budget_by_recency(
+    alembic_runner, session
+):
+    """A newly approved memory must reach the next generation even with no
+    lexical overlap: unrelevant rows are kept, ordered by recency."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    older = _make_memory(
+        session,
+        event.user_id,
+        "较旧的记忆",
+        approved_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    )
+    newer = _make_memory(
+        session,
+        event.user_id,
+        "较新的记忆",
+        approved_at=datetime(2024, 6, 1, tzinfo=timezone.utc),
+    )
+    session.commit()
+
+    section, ids = build_memory_section(
+        session, event.user_id, query="完全不相干的一句话"
+    )
+
+    assert ids == [newer.id, older.id]
+
+
+def test_query_ranking_still_respects_the_budget(alembic_runner, session):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    relevant = _make_memory(
+        session, event.user_id, "外婆爱吃桂花糕" + "甜" * 60
+    )
+    _make_memory(session, event.user_id, "无关记忆" + "丙" * 60)
+    session.commit()
+
+    budget = len(_MEMORY_HEADER) + len("外婆爱吃桂花糕" + "甜" * 60) + 10
+    section, ids = build_memory_section(
+        session, event.user_id, budget=budget, query="给外婆买桂花糕"
+    )
+
+    assert ids == [relevant.id]
+    assert len(section) <= budget
+
+
 def test_invalid_model_output_is_permanent(alembic_runner, session, monkeypatch):
     alembic_runner.upgrade("head")
     event = _make_event(session)

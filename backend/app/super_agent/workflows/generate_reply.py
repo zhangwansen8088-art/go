@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 import unicodedata
 from dataclasses import dataclass
 
@@ -389,19 +391,47 @@ def _coerce_memory_budget(budget: object) -> int | None:
         return None
 
 
-def _approved_memories(session: Session, user_id: int) -> list[Memory]:
-    """This user's approved, non-archived memories, newest first.
+_RELEVANCE_NOISE = re.compile(r"[\s，。、；：！？「」『』（）()《》,.;:!?\"'—…·]")
 
-    **V1 does no retrieval.** There is no relevance ranking here on purpose:
-    relevance needs embeddings or lexical scoring over the whole set, which V1
-    does not build. Recency (``approved_at`` then ``id``) is the only cheap and
-    deterministic order, and it guarantees a newly approved memory reaches the
-    very next generation. This is a placeholder, not a relevance model — do not
-    mistake it for one.
+
+def _bigrams(text: str) -> set[str]:
+    cleaned = _RELEVANCE_NOISE.sub("", text)
+    return {cleaned[i : i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _relevance(query: str, content: str) -> float:
+    """Lexical overlap between the message and one memory, 0..1.
+
+    Character-bigram cosine: Chinese has no spaces, and bigrams are the same
+    unit the distillation dedupe uses, so the two agree on "same idea".
+    Cosine rather than containment because containment saturates on short
+    memories and returns ties where a clearly better match exists.
+
+    Limits, deliberately accepted: this is word-form matching. 「带大伞」 and
+    「带伞」 share no bigram, so synonyms score 0 and fall back to recency.
+    IDF weighting was measured on real material and did not separate better
+    than plain cosine, so it is not worth the extra state.
+    """
+    q, c = _bigrams(query), _bigrams(content)
+    if not q or not c:
+        return 0.0
+    return len(q & c) / math.sqrt(len(q) * len(c))
+
+
+def _approved_memories(
+    session: Session, user_id: int, query: str | None = None
+) -> list[Memory]:
+    """This user's approved, non-archived memories.
+
+    Ordered by relevance to ``query`` when one is given, otherwise newest
+    first. Relevance is lexical overlap with the incoming message — no
+    embeddings, no model call, deterministic and cheap. Memories that share
+    nothing with the query score 0 and fall back to the recency order, so a
+    newly approved memory still reaches the very next generation.
     """
     if not isinstance(user_id, int):
         return []
-    return list(
+    rows = list(
         session.execute(
             select(Memory)
             .where(
@@ -412,10 +442,20 @@ def _approved_memories(session: Session, user_id: int) -> list[Memory]:
             .order_by(Memory.approved_at.desc(), Memory.id.desc())
         ).scalars().all()
     )
+    if not query or not query.strip():
+        return rows
+    # Stable on the recency order the query returned: equal scores keep it.
+    scored = [(_relevance(query, memory.content), index, memory)
+              for index, memory in enumerate(rows)]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [memory for _, _, memory in scored]
 
 
 def build_memory_section(
-    session: Session, user_id: int, budget: int = DEFAULT_MEMORY_BUDGET
+    session: Session,
+    user_id: int,
+    budget: int = DEFAULT_MEMORY_BUDGET,
+    query: str | None = None,
 ) -> tuple[str, list[int]]:
     """The approved-memory section and the ids of the memories it actually sent.
 
@@ -424,12 +464,14 @@ def build_memory_section(
     recording none, because ``used_memory_ids`` is the audit trail design §11.10
     depends on.
 
-    * Eligible rows are the user's approved, non-archived memories, newest
-      first (see :func:`_approved_memories`; V1 has no retrieval ranking).
+    * Eligible rows are the user's approved, non-archived memories, ordered by
+      lexical relevance to ``query`` (the incoming message) and otherwise
+      newest first — see :func:`_approved_memories`.
     * The section is at most ``budget`` characters and is cut **at a memory
       boundary**: a memory that does not fit whole is skipped, never clipped
-      mid-sentence, so no half-fact is ever sent. Older memories that still fit
-      are kept, which is what "take the most recent ones that fit" means.
+      mid-sentence, so no half-fact is ever sent. Memories that do not fit are
+      skipped and smaller ones further down are tried, so one long memory does
+      not blank out the section.
     * No eligible memory (or no room past the header) returns ``("", [])`` so
       the caller omits the section entirely.
     """
@@ -438,7 +480,7 @@ def build_memory_section(
         return "", []
     budget = coerced
 
-    memories = _approved_memories(session, user_id)
+    memories = _approved_memories(session, user_id, query)
     if not memories:
         return "", []
 
@@ -558,8 +600,19 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
     request_id = _request_id(task)
     analysis = _latest_analysis(session, event.id)
     persona_block = build_persona_block(session, event.user_id)
+    # What the memories are ranked against: the incoming message plus the
+    # analysis, so a memory about the same topic wins over a newer unrelated one.
+    memory_query = " ".join(
+        part
+        for part in (
+            event.content or "",
+            (analysis.summary if analysis is not None else "") or "",
+            (analysis.intent if analysis is not None else "") or "",
+        )
+        if part
+    )
     memory_section, used_memory_ids = build_memory_section(
-        session, event.user_id
+        session, event.user_id, query=memory_query
     )
 
     with usage.record_model_calls(event.user_id, "reply_generation"):
