@@ -399,5 +399,17 @@
       "never_do_again": "给 Playwright 注册 dialog 处理器时不要一律 accept：页面上任何 prompt/confirm 都会被自动确认，可能误触其它按钮的逻辑。应按消息内容判断或只注册一次到具体操作。",
       "reusable": "撤销类按钮的文案要写明「已导入的数据保留」，否则用户会以为撤销等于删除；实测顺序：确认 → 接口 → 成功提示 → 核对数据库 revoked_at 与导入 403。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T13:13:48.734698+00:00",
+    "task_description": "V2 向量检索：配置 EMBEDDING_* 时按 embedding 余弦排序记忆，失败自动回退词面排序；向量惰性计算并落库",
+    "detours_and_failures": [
+      "embeddings 模块顶层 import app.config 时，Settings 在导入期就要求 database_url，导致测试收集阶段直接报 pydantic 校验错误；改成函数内惰性读取 settings 才通过。",
+      "没有引入 pgvector：V2 数据量下 Python 余弦足够，避免让部署强依赖扩展镜像。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "在 FastAPI 项目里让新模块顶层 import app.config 是危险的——Settings() 在导入期实例化，任何缺环境变量的场景（含测试收集）都会炸。配置一律在函数内惰性读取。",
+      "reusable": "向量检索要满足三条才敢上：开关可关（未配置即走词面）、失败必回退（绝不阻断生成）、向量带模型标签（换模型就重算而不是跨空间比较）。真实验证：查询「出门怕淋雨」命中「下雨天带大伞」，两者无共同二元组。"
+    }
   }
 ]
