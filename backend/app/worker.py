@@ -85,7 +85,20 @@ def _claim_one(
         return claim.claim_next(session, worker_id)
 
     while True:
-        task_id = queue.consume(timeout_seconds)
+        try:
+            task_id = queue.consume(timeout_seconds)
+        except Exception as exc:  # Redis down, bad payload, …
+            # The fallback exists precisely for a queue that cannot be read.
+            # A degraded mode that only engaged on the happy-path timeout
+            # would leave every task unclaimed during a Redis outage, so any
+            # read failure degrades to the database poll instead of raising.
+            # Only the exception class is logged: connection strings can
+            # carry credentials.
+            logger.warning(
+                "queue read failed (%s); falling back to the database poll",
+                type(exc).__name__,
+            )
+            return claim.claim_next(session, worker_id)
         if task_id is None:
             # Nothing arrived in time. Rows the reaper returned to
             # ``retrying`` are never re-queued, so this poll is what keeps
@@ -114,18 +127,39 @@ def process_one(
     """Claim and run at most one task; ``True`` if one was handled.
 
     With ``queue`` set, a task id is read from the queue first and claimed by
-    id; a read timeout falls back to ``claim_next`` so database-only work is
-    still drained. Without a queue the database is polled directly (the
-    pre-queue behaviour, kept for callers and tests).
+    id; a read timeout — or any queue read failure — falls back to
+    ``claim_next`` so database-only work is still drained. Without a queue the
+    database is polled directly (the pre-queue behaviour, kept for callers and
+    tests).
+
+    **Session contract.** ``process_one`` owns the session's transaction: it
+    commits the claim, rolls back a failed handler, and rolls back when there
+    is no work. A session that already has a transaction therefore cannot be
+    accepted — committing or rolling it back would silently swallow the
+    caller's in-flight work — so that is a ``RuntimeError``, mirroring
+    ``relay.run_once``. Give it a fresh, worker-dedicated session.
 
     Returns ``False`` only when nothing was claimable. A task whose handler
     raises is still "handled" (it was failed, parked for a rate limit, or
     scheduled for retry), so the caller can keep looping either way.
     """
+    if session.in_transaction():
+        raise RuntimeError(
+            "worker.process_one() owns the session's transaction (it commits "
+            "and rolls back on it), so it refuses a session with an active "
+            "transaction: commit or roll back first, or pass a fresh "
+            "worker-dedicated session (e.g. SessionLocal())."
+        )
+
     handler = run_task if handler is None else handler
 
     task = _claim_one(session, worker_id, queue, timeout_seconds)
     if task is None:
+        # The poll opened a read transaction even though it found nothing.
+        # End it before returning: a worker loop reusing this session goes
+        # straight back into the queue read, and must not block on Redis
+        # while holding an idle transaction and its pooled connection.
+        session.rollback()
         return False
 
     # Make the ownership *and* the analysis-started transition durable before

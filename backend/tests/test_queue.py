@@ -85,6 +85,18 @@ class BrokenRedis:
         raise redis.exceptions.ConnectionError("redis down")
 
 
+class RaisingQueue:
+    """A queue whose read fails, as a Redis outage looks to the worker."""
+
+    def __init__(self, error):
+        self.error = error
+        self.consume_calls = 0
+
+    def consume(self, timeout_seconds):
+        self.consume_calls += 1
+        raise self.error
+
+
 def _past() -> datetime:
     return datetime.now(timezone.utc) - timedelta(seconds=1)
 
@@ -291,6 +303,62 @@ def test_reaped_task_absent_from_the_queue_is_still_processed(
         row = check.get(Task, task_id)
         assert row.status == "succeeded"
         assert row.attempts == 2  # the crashed claim, then the fallback claim
+
+
+def test_a_failing_queue_read_falls_back_to_the_poll(alembic_runner, session):
+    """A Redis outage must degrade to the database poll, not raise: the
+    fallback exists precisely for a queue that cannot be read."""
+    alembic_runner.upgrade("head")
+    task_id = _new_task(session)
+    queue = RaisingQueue(redis.exceptions.ConnectionError("redis down"))
+
+    assert worker.process_one(session, "w1", lambda s, t: "x", queue) is True
+    assert queue.consume_calls == 1
+
+    with _other_session() as check:
+        assert check.get(Task, task_id).status == "succeeded"
+
+
+def test_a_corrupt_queue_payload_is_skipped_and_falls_back(
+    alembic_runner, session
+):
+    """``int(raw)`` on garbage raises; one bad message must not kill the
+    worker while the row it referred to is still claimable in the database."""
+    alembic_runner.upgrade("head")
+    task_id = _new_task(session)
+    queue = RedisQueue(client=FakeRedis([("tasks", b"not-an-int")]), name="tasks")
+
+    assert worker.process_one(session, "w1", lambda s, t: "x", queue) is True
+
+    with _other_session() as check:
+        assert check.get(Task, task_id).status == "succeeded"
+
+
+def test_process_one_leaves_no_transaction_when_nothing_is_claimable(
+    alembic_runner, session
+):
+    """A poll miss must not hand the caller a session stuck in an open
+    transaction: the next cycle blocks on the queue with that transaction
+    (and its pooled connection) held."""
+    alembic_runner.upgrade("head")
+    assert session.in_transaction() is False
+
+    assert worker.process_one(session, "w1", queue=FakeQueue([])) is False
+    assert session.in_transaction() is False
+
+
+def test_process_one_refuses_a_session_with_uncommitted_work(
+    alembic_runner, session
+):
+    alembic_runner.upgrade("head")
+    create.create_task(session, "event_analysis", "uncommitted", {})
+
+    with pytest.raises(RuntimeError, match="active transaction"):
+        worker.process_one(session, "w1")
+
+    session.rollback()
+    with _other_session() as check:
+        assert check.query(Task).count() == 0
 
 
 # --------------------------------------------------------------------------
