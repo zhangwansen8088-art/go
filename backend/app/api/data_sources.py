@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_session
@@ -31,12 +32,17 @@ class CreateDataSourceRequest(BaseModel):
     label: str
 
 
+def _user_exists(session: Session, user_id: int) -> bool:
+    """Named helper so the foreign-key race path can be tested directly."""
+    return session.get(User, user_id) is not None
+
+
 @router.post("/data-sources", status_code=201)
 def create_data_source(
     body: CreateDataSourceRequest, session: Session = Depends(get_session)
 ) -> dict[str, object]:
     """Create one active source for an existing user; returns ``{id, kind, label}``."""
-    if session.get(User, body.user_id) is None:
+    if not _user_exists(session, body.user_id):
         raise HTTPException(status_code=404, detail="user not found")
 
     kind = body.kind.strip()
@@ -47,6 +53,15 @@ def create_data_source(
         raise HTTPException(status_code=422, detail="label must not be empty")
 
     source = DataSource(user_id=body.user_id, kind=kind, label=label)
-    session.add(source)
+    try:
+        # The user can be deleted between the check above and this insert; the
+        # foreign key then rejects the row. That race is still a 404, never a
+        # 500, and the savepoint keeps the session usable.
+        with session.begin_nested():
+            session.add(source)
+            session.flush()
+    except IntegrityError:
+        raise HTTPException(status_code=404, detail="user not found") from None
+
     session.commit()
     return {"id": source.id, "kind": source.kind, "label": source.label}

@@ -32,6 +32,18 @@ class CreateUserRequest(BaseModel):
     email: str
 
 
+def _existing_user_id(session: Session, email: str) -> int | None:
+    """Id of the user already holding ``email``, or ``None``.
+
+    A named helper (rather than an inline query) so the race path below can be
+    exercised directly: a test can make this report ``None`` while the row
+    exists and force the ``IntegrityError`` branch.
+    """
+    return session.execute(
+        select(User.id).where(User.email == email)
+    ).scalar_one_or_none()
+
+
 @router.post("/users", status_code=201)
 def create_user(
     body: CreateUserRequest, session: Session = Depends(get_session)
@@ -41,10 +53,7 @@ def create_user(
     if not email:
         raise HTTPException(status_code=422, detail="email must not be empty")
 
-    existing = session.execute(
-        select(User.id).where(User.email == email)
-    ).scalar_one_or_none()
-    if existing is not None:
+    if _existing_user_id(session, email) is not None:
         raise HTTPException(status_code=409, detail="email already exists")
 
     user = User(email=email)

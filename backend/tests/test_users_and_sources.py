@@ -78,6 +78,85 @@ def test_empty_email_is_rejected(client):
         assert session.execute(select(func.count()).select_from(User)).scalar_one() == 0
 
 
+def test_duplicate_email_race_returns_409_and_leaves_session_usable(
+    alembic_runner, monkeypatch
+):
+    """Force the pre-check to miss so the SAVEPOINT/IntegrityError path runs.
+
+    Two sequential POSTs never reach that branch (the second hits the
+    pre-check), so without this the savepoint claim would be untested. The
+    named helper is patched to report "no existing user" while the row does
+    exist, which is exactly the lost-race ordering.
+    """
+    alembic_runner.upgrade("head")
+    from fastapi import HTTPException
+
+    from app.api import users as users_api
+    from app.db import SessionLocal
+    from app.models.user import User
+
+    email = _email()
+    with SessionLocal() as seed:
+        seed.add(User(email=email))
+        seed.commit()
+
+    monkeypatch.setattr(users_api, "_existing_user_id", lambda session, email: None)
+
+    with SessionLocal() as session:
+        with pytest.raises(HTTPException) as exc:
+            users_api.create_user(users_api.CreateUserRequest(email=email), session)
+        assert exc.value.status_code == 409
+
+        # The savepoint confined the failure: this same session still works.
+        # An ``add`` outside the savepoint (or a commit in the except) would
+        # leave it broken here.
+        assert (
+            session.execute(
+                select(func.count()).select_from(User).where(User.email == email)
+            ).scalar_one()
+            == 1
+        )
+        other = User(email=_email())
+        session.add(other)
+        session.commit()
+        assert other.id is not None
+
+
+def test_data_source_deleted_user_race_is_404_and_leaves_session_usable(
+    alembic_runner, monkeypatch
+):
+    """The pre-check says the user exists but the foreign key disagrees."""
+    alembic_runner.upgrade("head")
+    from fastapi import HTTPException
+
+    from app.api import data_sources as sources_api
+    from app.db import SessionLocal
+    from app.models.source import DataSource
+    from app.models.user import User
+
+    monkeypatch.setattr(sources_api, "_user_exists", lambda session, user_id: True)
+
+    with SessionLocal() as session:
+        with pytest.raises(HTTPException) as exc:
+            sources_api.create_data_source(
+                sources_api.CreateDataSourceRequest(
+                    user_id=999999, kind="wechat_export", label="ghost"
+                ),
+                session,
+            )
+        assert exc.value.status_code == 404
+
+        # The savepoint kept the session usable: a real insert still commits.
+        user = User(email=_email())
+        session.add(user)
+        session.commit()
+        assert user.id is not None
+        assert (
+            session.execute(select(func.count()).select_from(DataSource)).scalar_one()
+            == 0
+        )
+
+
 def test_create_data_source_for_existing_user(client):
     user = client.post("/api/users", json={"email": _email()}).json()
 

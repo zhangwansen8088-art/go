@@ -424,13 +424,8 @@ def test_workflow_null_memory_stores_nothing(alembic_runner, session, monkeypatc
 # --------------------------------------------------------------------------
 
 
-def test_feedback_post_runs_the_whole_proposal_chain(client, fake_gateway):
-    """E2E: feedback enqueues a proposal task; a worker run stores a proposal.
-
-    ``memories`` stays empty — the workflow may only propose, and approval is
-    the only way a memory is created.
-    """
-    from app import worker
+def _post_feedback_for_candidate(client, *, action: str = "accepted"):
+    """Seed a user/event/candidate, then POST feedback; return their ids."""
     from app.db import SessionLocal
 
     with SessionLocal() as session:
@@ -453,10 +448,25 @@ def test_feedback_post_runs_the_whole_proposal_chain(client, fake_gateway):
         json={
             "user_id": user_id,
             "candidate_id": candidate_id,
-            "action": "accepted",
+            "action": action,
         },
     )
     assert response.status_code == 201
+    return SimpleNamespace(
+        user_id=user_id, event_id=event_id, candidate_id=candidate_id
+    )
+
+
+def test_feedback_post_runs_the_whole_proposal_chain(client, fake_gateway):
+    """E2E: feedback enqueues a proposal task; a worker run stores a proposal.
+
+    ``memories`` stays empty — the workflow may only propose, and approval is
+    the only way a memory is created.
+    """
+    from app import worker
+    from app.db import SessionLocal
+
+    ids = _post_feedback_for_candidate(client)
 
     with SessionLocal() as session:
         tasks = session.execute(select(Task)).scalars().all()
@@ -472,8 +482,45 @@ def test_feedback_post_runs_the_whole_proposal_chain(client, fake_gateway):
         proposals = session.execute(select(MemoryProposal)).scalars().all()
         assert len(proposals) == 1
         assert proposals[0].status == "pending"
-        assert proposals[0].user_id == user_id
-        assert proposals[0].source_event_ids == [event_id]
+        assert proposals[0].user_id == ids.user_id
+        assert proposals[0].source_event_ids == [ids.event_id]
+        assert _memory_count(session) == 0
+
+
+def test_duplicate_delivery_does_not_duplicate_task_or_proposal(
+    client, fake_gateway
+):
+    """A second delivery of the same task re-runs it without side effects.
+
+    The task row is requeued (as a crashed worker's redelivery would be) and
+    claimed again. The proposal's ``ON CONFLICT DO NOTHING`` against the
+    pending partial index must keep exactly one proposal and one task.
+    """
+    from app import worker
+    from app.db import SessionLocal
+
+    _post_feedback_for_candidate(client)
+
+    with SessionLocal() as session:
+        assert worker.process_one(session, "w-chain") is True
+
+    with SessionLocal() as session:
+        task = session.execute(select(Task)).scalar_one()
+        task.status = "queued"
+        task.worker_id = None
+        task.lease_until = None
+        task.finished_at = None
+        session.commit()
+
+    with SessionLocal() as session:
+        assert worker.process_one(session, "w-chain-2") is True
+
+    with SessionLocal() as session:
+        assert session.execute(select(func.count()).select_from(Task)).scalar_one() == 1
+        assert (
+            session.execute(select(func.count()).select_from(MemoryProposal)).scalar_one()
+            == 1
+        )
         assert _memory_count(session) == 0
 
 
