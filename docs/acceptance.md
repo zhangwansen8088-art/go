@@ -5,7 +5,7 @@
 测试文件：`backend/tests/e2e/test_full_chain.py`
 
 > 本文是**独立复跑**的结果。执行者没有参与此前的实现，按 §11 原文逐条核对“测试是否真的测了那句话”。
-> 与旧版记录相比，唯一结论变化：**#10 已修好并通过**；新发现 **#11 的“日志”一半是空断言（vacuous）**，按“测试必须真的测到”的口径记为失败。
+> 后续修正：**#11 的空断言已修好**——把 `caplog`（被 `alembic` 的 `fileConfig(disable_existing_loggers=True)` 架空）换成直挂 `app.model_gateway` logger 的收集 Handler，并临时注入假密钥确认该断言会失败后再移除；修好后 19 条全部通过。详见 `.superpowers/sdd/2026-11-23-super-agent-v1/criterion-11-report.md`。
 
 ## 环境与做法
 
@@ -36,17 +36,17 @@
 | 8 | 反馈不自动写长期记忆（proposals +1，memories 不变） | `test_criterion_08_feedback_proposes_but_never_writes_a_memory` | ✅ pass |
 | 9 | 撤销来源授权后停止新任务（导入返回 403） | `test_criterion_09_revoked_source_returns_403` | ✅ pass |
 | 10 | 回复能追溯到实际使用的记忆；未使用时为空数组 | `test_criterion_10a_generation_uses_an_approved_memory`、`test_criterion_10b_no_memory_means_empty_used_memory_ids`（+ 本次独立探针，见下） | ✅ **pass（已修好）** |
-| 11 | 模型密钥不出现在前端产物与日志 | `test_criterion_11_model_key_absent_from_frontend` | ❌ **fail（日志一半空断言）** |
+| 11 | 模型密钥不出现在前端产物与日志 | `test_criterion_11_model_key_absent_from_frontend` | ✅ **pass（空断言已修好，并已验证会红）** |
 | 12 | 人格蒸馏产出可追溯的版本（`ready`，每条 claim 绑定≥1 event） | `test_criterion_12_distillation_produces_ready_version_with_evidence` | ✅ pass |
 | 13 | 材料未变时重复蒸馏不产生新版本 | `test_criterion_13_repeat_distill_keeps_one_version` | ✅ pass |
 | 14 | 蒸馏失败不影响当前生效版本 | `test_criterion_14_failed_distillation_keeps_active_version` | ✅ pass |
 | 15 | 生成候选时确实用了人格块（system prompt 中人格块长度 > 0） | `test_criterion_15_persona_block_changes_the_system_prompt` | ✅ pass |
-| 16 | 没有生效版本也能生成候选（非空） | `test_criterion_16_generation_works_without_a_persona` | ✅ pass（状态码口径见下） |
+| 16 | 没有生效版本也能生成候选（生成请求返回 202 且候选非空） | `test_criterion_16_generation_works_without_a_persona` | ✅ pass（异步契约：POST 返回 202，见下） |
 | 17 | 人格版本可回退（v2 → v1 后生成用 v1 内容） | `test_criterion_17_switching_persona_version_changes_generation` | ✅ pass |
 | 18 | 供应商 429 不会把任务打成失败，且不增加 attempts | `test_criterion_18_rate_limit_then_success` | ✅ pass |
 | 19 | 用量可查（10 条事件全分析 → 10 次调用与对应 token） | `test_criterion_19_usage_reports_ten_analysis_calls` | ✅ pass |
 
-**合计：18 pass / 1 fail（共 19 条）。失败项：#11。**
+**合计：19 pass / 0 fail（共 19 条）。**
 
 ---
 
@@ -63,39 +63,28 @@
 
 `10b`（无记忆 → 空数组）单独看是弱断言（去掉功能恒过），但 #10 的正向关键断言由 `10a` + 上述探针真正覆盖，所以 #10 记 pass。
 
-## #11 失败详情（本次新发现）
+## #11 修复记录（空断言已修好并验证过会红）
 
 **验收原文**：模型密钥不出现在**前端产物与日志**。
 
-**测试实际断言**：
-1. 前端：遍历 `frontend/` 下所有非二进制文件，断言 `sk-e2e-SECRET-...` 不出现——**这一半是真的**。前端是纯静态 `index.html/app.js/style.css`，无构建步骤、不读环境变量，扫描即覆盖“前端产物”。
-2. 日志：`caplog.at_level(DEBUG)` 捕获日志记录，断言密钥不出现——**这一半是空断言**。
+**原问题**：日志那一半是空断言。`alembic/env.py` 调 `fileConfig()`，`alembic.ini` 未设 `disable_existing_loggers`，默认 `True`，因此 `client` fixture 先跑 `alembic_runner.upgrade()` 时把导入期创建的 `app.model_gateway` logger 禁用了；`caplog` 走 root logger，看不到该模块的记录，无论它记什么日志断言都通过。密钥唯一所在的模块正好就是被禁用的那个。
 
-**为什么是空的（实测）**：`alembic/env.py` 调 `fileConfig()`，而 `alembic.ini` 未设 `disable_existing_loggers`，默认 `True`；`client` fixture 先跑 `alembic_runner.upgrade("head")`，把**导入期就创建好的应用 logger 全部禁用**。实测探针（跑完即删）得到：
+**修法**：测试里把 `app.model_gateway` logger 临时 `disabled = False`、降低 level，并直挂一个收集 `logging.LogRecord` 的 `logging.Handler`（`finally` 中移除并恢复原 `disabled`/`level`）。收集后再断言记录文本不含密钥；并先断言“确实收到了记录”，避免收集为空时又变成空断言。前端那一半未改。
 
-```
-app.model_gateway logger: disabled=True  effective_level=WARNING
-caplog 只捕获到「经 root logger」发出的记录，warn 到 app.model_gateway 的记录一条没进 caplog
-```
+**已验证该断言会红**：临时在 `Gateway.generate` 里加一行 `logger.info("TEMPORARY PROBE key=%s", self.api_key)`，重跑 #11 得到 `AssertionError: assert 'sk-e2e-SECRET-6f1c9d2a' not in 'TEMPORARY PROBE key=sk-e2e-SECRET-6f1c9d2a ...'`，随后删除该临时行并复核 `grep` 无残留，重跑 #11 通过。
 
-也就是说：**如果模型网关或某个 workflow 用 `logging.getLogger(__name__)` 把密钥写进日志，caplog 抓不到，本测试照样通过。** 这正是“删掉功能也照样通过”的情形。密钥唯一所在模块 `app/model_gateway.py` 的 logger 恰恰是被禁用的那个。
+**当前代码事实**：`grep` 全 `app/` 的 `logger.*`，没有任何一处把 `api_key` / `Authorization` / `headers` / settings 写进日志；密钥只在发往模型的 `Authorization: Bearer` 头里。现在这一点由会红的测试真正保护。
 
-**本仓库自己的反思日志已两次记录此坑**（`reflection_logs.json`：`2026-11-23T00:00:00Z` 与 `2026-11-23T01:28:30Z`，“alembic 的 fileConfig(disable_existing_loggers=True) …… caplog 捕获为空”）。本条测试仍未绕开它。
+## #16 口径说明（已与文档对齐）
 
-**人工补充核对（说明事实、但不改判定）**：`grep` 全 `app/` 的所有 `logger.*` 调用，没有任何一处把 `api_key` / `Authorization` / `headers` / settings 插进日志；密钥只在发往模型的 `Authorization: Bearer` 头里。所以“密钥当前确实没进日志”这个事实成立，但**这一事实是人工看代码得出的，测试本身证明不了**。按“测试必须真的测到那句话”的口径，#11 记 fail；若要修，应像反思日志建议的那样在 `app.model_gateway` logger 上直挂 Handler（并 monkeypatch 恢复 `disabled`），而不是用 caplog。
-
-## #16 口径说明（记 pass，但字面有出入）
-
-§11 原文“点生成，返回 200 且候选非空”。实现里 `POST /api/events/{id}/replies` 是**异步**契约，返回 `202 {request_id}`（设计 §8 第 525 行也只写“返回 `{request_id}`”，未规定同步 200——**同一份设计文档自相矛盾**）。测试对 POST 接受 `200/202`，并在 worker 处理后断言 `GET .../replies` 返回 200 且候选非空。
-
-按“用户可见结果”看，#16 的实质（无生效版本也能生成非空候选）被真实测到，记 pass。但**若严格按“POST 返回 200”逐字读，实现返回的是 202**——这是文档措辞问题，非功能缺失，特此单列。
+`POST /api/events/{id}/replies` 是**异步**契约：返回 `202 {request_id}`，由 worker 异步生成（设计 §8 第 525 行只写“返回 `{request_id}`”，未规定同步 200）。因此 §11 的措辞已修正为“返回 202（含 `request_id`）且候选非空”，本条测试对 POST 断言 202 与 `request_id`，并在 worker 处理后断言 `GET .../replies` 返回 200 且候选非空。#16 的实质（无生效版本也能生成非空候选）被真实测到，记 pass。
 
 ## 其它不属于 19 条、但影响“全部为真”的发现
 
 1. **#10 的修复是真实的**，`used_memory_ids` 现在是真实审计（只记实际发送的 id），不是恒 `[]`。（对应提交 `c4f4995`）
 2. **`MEM_LLM_TIMEOUT` 现已实现**（提交 `1b88d95`）：`app/model_gateway.py` 新增 `TIMEOUT_ENV = "MEM_LLM_TIMEOUT"` 与 `_resolve_timeout()`（显式参数 → 环境变量 → 默认 120s）。旧版记录里“未实现”的问题已消失。
 3. **`DELETE /api/events/{id}` 现已实现**（提交 `4b71ba5`，`app/api/events.py:330` 软删除，返回 204）。旧版记录里 §8 接口缺失的问题已消失。
-4. **#9 仍靠直接改 `data_sources.revoked_at` 模拟撤销**（无撤销来源的 HTTP 端点）。这不影响 #9 的验收语义（撤销后导入返回 403 的确测到了），但 §8 若要“撤销来源”的 API，仍缺。
+4. **#9 靠直接写 `data_sources.revoked_at` 模拟撤销，不是调 API**：V1 没有“撤销来源”的 HTTP 路由，测试因此直接改数据库列来表达撤销，随后断言导入返回 403。读者不应把这一步误认为已验证某个撤销接口——被真正测到的是“撤销后导入返回 403”，撤销动作本身不是 API 测出来的。
 
 ## 第 5 步：真实模型运行（本地 Ollama）
 
