@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 #: Bumped when the mem-persona prompts or orchestration change; recorded on
 #: every version so a snapshot can be tied to the code that built it.
-PERSONA_PIPELINE_VERSION = "mem-persona-v1"
+PERSONA_PIPELINE_VERSION = "mem-persona-v2"
 
 #: How many times to re-try version-number allocation under concurrency.
 _MAX_RESERVE_ATTEMPTS = 5
@@ -318,6 +318,17 @@ def _distill(
             claim.text for claim in merged.claims
         )
         per_dimension[dimension] = merged.claims
+
+    # The four passes cannot see each other, so one sentence is easily emitted
+    # as a procedure and again as a memory; the snapshot must hold it once.
+    # Every version is built from scratch, so there is no stored copy to defer
+    # to — the ranking alone decides the owner.
+    per_dimension, dropped = merge.dedupe_across_dimensions(per_dimension)
+    if dropped:
+        logger.info(
+            "persona distillation dropped %d cross-dimension duplicate claim(s)",
+            dropped,
+        )
 
     all_claims = [
         claim

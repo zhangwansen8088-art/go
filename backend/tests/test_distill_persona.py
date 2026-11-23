@@ -375,6 +375,35 @@ def test_claim_requires_evidence(alembic_runner, session):
     assert _count(session, PersonaClaimEvidence) == 0
 
 
+def test_one_claim_text_is_stored_in_only_one_dimension(alembic_runner, session):
+    """The four passes are independent; the same sentence must not be stored 4x."""
+    alembic_runner.upgrade("head")
+    user = _seed_user(session)
+    _seed_event(session, user, content="这个账要会算，别糊里糊涂。")
+    _seed_event(session, user, content="周末我喜欢去爬山。")
+    session.commit()
+
+    same = "这个账要会算"
+    claims = {
+        dimension: [
+            {
+                "text": same,
+                "evidence_level": "verbatim",
+                "quote": "这个账要会算，别糊里糊涂。",
+            }
+        ]
+        for dimension in DIMENSIONS
+    }
+    result = run_distill(session, user.id, gateway=FakeLLM(claims=claims))
+
+    session.expire_all()
+    rows = session.execute(
+        select(PersonaClaim).where(PersonaClaim.version_id == result.version_id)
+    ).scalars().all()
+    # personality outranks every other dimension, so it is the one that keeps it.
+    assert [row.dimension for row in rows] == ["personality"]
+
+
 def test_resolvable_claim_is_written_with_its_event(alembic_runner, session):
     alembic_runner.upgrade("head")
     user = _seed_user(session)
