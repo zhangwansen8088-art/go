@@ -98,7 +98,9 @@ class RaisingQueue:
 
 
 def _past() -> datetime:
-    return datetime.now(timezone.utc) - timedelta(seconds=1)
+    # 60s: the test container's clock can lag the host by ~1s, so a one-second
+    # margin can still be in the container's future and read as unexpired.
+    return datetime.now(timezone.utc) - timedelta(seconds=60)
 
 
 def _now() -> datetime:

@@ -22,7 +22,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app import model_gateway, worker
 from app.models.event import Event
@@ -47,7 +47,9 @@ def _now() -> datetime:
 
 
 def _past() -> datetime:
-    return _now() - timedelta(seconds=1)
+    # 60s: the test container's clock can lag the host by ~1s, so a one-second
+    # margin can still be in the container's future and read as unexpired.
+    return _now() - timedelta(seconds=60)
 
 
 def _ok_result(summary="想约明天下午三点见面。", intent="约见面") -> model_gateway.ModelResult:
@@ -455,11 +457,14 @@ def test_unusable_retry_after_still_parks_the_task(
     row = _fresh(session, Task, task_id)
     assert row.status == "retrying"
     assert row.attempts == 0
-    # Floored wait, measured on the same (database) clock as claim_next.
+    # Floored wait, measured on the same (database) clock as claim_next. The
+    # test container's clock can lag the host by ~1s, so comparing against the
+    # host clock would shave that lag off the margin and flake.
+    db_now = session.execute(select(func.now())).scalar_one()
     assert row.lease_until is not None
-    assert (row.lease_until - _now()).total_seconds() >= worker.MIN_BACKOFF_SECONDS - 1
+    assert (row.lease_until - db_now).total_seconds() >= worker.MIN_BACKOFF_SECONDS - 1
     assert (
-        row.rate_limited_until - _now()
+        row.rate_limited_until - db_now
     ).total_seconds() >= worker.MIN_BACKOFF_SECONDS - 1
 
 

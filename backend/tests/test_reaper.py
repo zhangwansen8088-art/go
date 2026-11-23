@@ -15,7 +15,10 @@ from app.tasks import claim, create, reaper
 
 
 def _past() -> datetime:
-    return datetime.now(timezone.utc) - timedelta(seconds=1)
+    # 60s, not 1s: the test container's clock can lag the host by ~1s, so
+    # "one second ago" on the host may still be in the container's future and
+    # the lease would read as unexpired.
+    return datetime.now(timezone.utc) - timedelta(seconds=60)
 
 
 def _future(seconds: int = 300) -> datetime:
