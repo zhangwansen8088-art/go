@@ -20,6 +20,14 @@ Two properties the rest of the pipeline depends on:
 Generation does **not** move the event through its state machine: the event
 was already ``ready`` after analysis, and producing candidates is a
 side-effect the user requested, not an analysis lifecycle step.
+
+The prompt carries two optional sections besides the message: the persona
+block (style) and an approved-memory section (facts the user confirmed). Only
+memories with ``approved_at`` set and ``archived_at`` null are rendered, and
+the ids of the ones actually sent are stored on the candidate as
+``used_memory_ids``. **V1 has no retrieval step** — memories are taken newest
+first and truncated to a character budget, so recency is a placeholder for
+relevance, not a stand-in the next implementer should keep.
 """
 
 from __future__ import annotations
@@ -37,6 +45,7 @@ from app import model_gateway, usage
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
+from app.models.memory import Memory
 from app.models.persona import PersonaClaim, PersonaConflict, PersonaVersion
 from app.models.reply_candidate import ReplyCandidate
 from app.models.task import Task
@@ -82,6 +91,25 @@ _MIN_CLIPPED_CHARS = 15
 
 #: Sentence terminators used to prefer a clean cut.
 _SENTENCE_ENDINGS = "。！？；!?;"
+
+#: Default cap on the approved-memory section, in characters. Matches the
+#: persona block's order of magnitude: memories are facts the user confirmed,
+#: and they must not crowd out the message being answered.
+DEFAULT_MEMORY_BUDGET = 2000
+
+#: Only the most recent approved memories are considered in V1. There is
+#: deliberately **no relevance ranking**: relevance needs retrieval (embeddings
+#: or lexical scoring over all memories), which V1 does not build. Recency is a
+#: placeholder so an approved memory actually reaches the prompt today; the
+#: next person must not mistake this for retrieval and assume relevance.
+_MEMORY_HEADER = (
+    "Approved memories: facts this user has explicitly confirmed. Treat them "
+    "as true background and do not contradict them, but do not recite them. "
+    "These describe the user, not the message being answered."
+)
+
+#: Prefix for each memory line; memories are rendered newest first.
+_MEMORY_BULLET = "\n- "
 
 
 @dataclass(frozen=True)
@@ -350,15 +378,108 @@ def build_persona_block(
     return block
 
 
-def build_system_prompt(persona_block: str) -> str:
-    """``SYSTEM_PROMPT`` plus the optional persona section.
+def _coerce_memory_budget(budget: object) -> int | None:
+    """``budget`` as an int, or ``None`` (with a warning) if it is not one."""
+    try:
+        return int(budget)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        logger.warning(
+            "memory budget %r is not an integer; no memory block", budget
+        )
+        return None
 
-    An empty ``persona_block`` returns ``SYSTEM_PROMPT`` unchanged, so a user
-    who has never distilled gets exactly the pre-persona prompt.
+
+def _approved_memories(session: Session, user_id: int) -> list[Memory]:
+    """This user's approved, non-archived memories, newest first.
+
+    **V1 does no retrieval.** There is no relevance ranking here on purpose:
+    relevance needs embeddings or lexical scoring over the whole set, which V1
+    does not build. Recency (``approved_at`` then ``id``) is the only cheap and
+    deterministic order, and it guarantees a newly approved memory reaches the
+    very next generation. This is a placeholder, not a relevance model — do not
+    mistake it for one.
     """
-    if not persona_block:
-        return SYSTEM_PROMPT
-    return f"{SYSTEM_PROMPT}\n\n{persona_block}"
+    if not isinstance(user_id, int):
+        return []
+    return list(
+        session.execute(
+            select(Memory)
+            .where(
+                Memory.user_id == user_id,
+                Memory.approved_at.is_not(None),
+                Memory.archived_at.is_(None),
+            )
+            .order_by(Memory.approved_at.desc(), Memory.id.desc())
+        ).scalars().all()
+    )
+
+
+def build_memory_section(
+    session: Session, user_id: int, budget: int = DEFAULT_MEMORY_BUDGET
+) -> tuple[str, list[int]]:
+    """The approved-memory section and the ids of the memories it actually sent.
+
+    The two return values must agree: an id is recorded **iff** its whole text
+    is in the returned section. Recording an id that was dropped is worse than
+    recording none, because ``used_memory_ids`` is the audit trail design §11.10
+    depends on.
+
+    * Eligible rows are the user's approved, non-archived memories, newest
+      first (see :func:`_approved_memories`; V1 has no retrieval ranking).
+    * The section is at most ``budget`` characters and is cut **at a memory
+      boundary**: a memory that does not fit whole is skipped, never clipped
+      mid-sentence, so no half-fact is ever sent. Older memories that still fit
+      are kept, which is what "take the most recent ones that fit" means.
+    * No eligible memory (or no room past the header) returns ``("", [])`` so
+      the caller omits the section entirely.
+    """
+    coerced = _coerce_memory_budget(budget)
+    if coerced is None or coerced <= 0:
+        return "", []
+    budget = coerced
+
+    memories = _approved_memories(session, user_id)
+    if not memories:
+        return "", []
+
+    if len(_MEMORY_HEADER) > budget:
+        return "", []
+
+    block = _MEMORY_HEADER
+    used_ids: list[int] = []
+    for memory in memories:
+        text = " ".join(memory.content.split())  # one bullet per line
+        if not text:
+            continue
+        addition = f"{_MEMORY_BULLET}{text}"
+        if len(block) + len(addition) > budget:
+            # Whole memory does not fit: skip it and try older (often shorter)
+            # ones, so a single long memory does not blank out the section.
+            continue
+        block += addition
+        used_ids.append(memory.id)
+
+    # Nothing fit after the header: no section at all, never a bare header.
+    if not used_ids:
+        return "", []
+    return block, used_ids
+
+
+def build_system_prompt(persona_block: str, memory_section: str = "") -> str:
+    """``SYSTEM_PROMPT`` plus the optional persona and memory sections.
+
+    The persona block describes *style*; the memory section states *facts* the
+    user approved. They are rendered as separate sections so the model does not
+    read a confirmed fact as a tone instruction. When both are empty the result
+    is ``SYSTEM_PROMPT`` unchanged, exactly the pre-persona prompt a user who
+    has never distilled or approved anything receives.
+    """
+    parts = [SYSTEM_PROMPT]
+    if persona_block:
+        parts.append(persona_block)
+    if memory_section:
+        parts.append(memory_section)
+    return "\n\n".join(parts)
 
 
 def _decode_json(content: str) -> object:
@@ -410,6 +531,7 @@ def _insert_candidate(
     request_id: str,
     content: str,
     result: model_gateway.ModelResult,
+    used_memory_ids: list[int],
 ) -> int | None:
     """Insert one candidate; ``None`` when the unique index skipped it."""
     stmt = (
@@ -422,7 +544,7 @@ def _insert_candidate(
             model=result.model,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
-            used_memory_ids=[],
+            used_memory_ids=used_memory_ids,
         )
         .on_conflict_do_nothing()
         .returning(ReplyCandidate.id)
@@ -436,10 +558,13 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
     request_id = _request_id(task)
     analysis = _latest_analysis(session, event.id)
     persona_block = build_persona_block(session, event.user_id)
+    memory_section, used_memory_ids = build_memory_section(
+        session, event.user_id
+    )
 
     with usage.record_model_calls(event.user_id, "reply_generation"):
         result = model_gateway.generate(
-            build_system_prompt(persona_block),
+            build_system_prompt(persona_block, memory_section),
             build_user_prompt(event, analysis),
         )
     candidates = parse_candidates(result.content)
@@ -448,7 +573,7 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
     skipped = 0
     for content in candidates:
         candidate_id = _insert_candidate(
-            session, event, request_id, content, result
+            session, event, request_id, content, result, used_memory_ids
         )
         if candidate_id is None:
             skipped += 1
@@ -458,11 +583,13 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
     session.flush()
 
     logger.info(
-        "reply candidates stored event_id=%s request_id=%s inserted=%d skipped=%d",
+        "reply candidates stored event_id=%s request_id=%s inserted=%d "
+        "skipped=%d memories=%d",
         event.id,
         request_id,
         len(candidate_ids),
         skipped,
+        len(used_memory_ids),
     )
 
     return ReplyGenerationResult(

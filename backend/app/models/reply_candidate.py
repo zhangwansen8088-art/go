@@ -59,8 +59,10 @@ class ReplyCandidate(Base):
     output_tokens: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0")
     )
-    # Which memory rows fed the prompt. V1 stores no memories yet, so this
-    # is always the empty array; the column exists for the later task.
+    # Which approved memories the generation prompt actually carried. The
+    # workflow records only the ids whose text was rendered (design §11.10),
+    # so a memory the user approves before generating is traceable from the
+    # candidate; an empty array means no memory was sent.
     used_memory_ids: Mapped[list[int]] = mapped_column(
         ARRAY(BigInteger),
         nullable=False,

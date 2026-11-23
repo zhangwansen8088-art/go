@@ -29,13 +29,18 @@ from sqlalchemy import inspect, select, text
 from app import model_gateway, worker
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
+from app.models.memory import Memory
 from app.models.reply_candidate import ReplyCandidate
 from app.models.reply_feedback import ReplyFeedback
 from app.models.source import DataSource
 from app.models.task import Task
 from app.models.user import User
 from app.super_agent import orchestrator
-from app.super_agent.workflows.generate_reply import build_user_prompt
+from app.super_agent.workflows.generate_reply import (
+    _MEMORY_HEADER,
+    build_memory_section,
+    build_user_prompt,
+)
 from app.tasks import create, idempotency
 
 REQUEST_ONE = "11111111-1111-1111-1111-111111111111"
@@ -144,6 +149,27 @@ def _make_task(session, event, request_id=REQUEST_ONE):
         idempotency.reply_generation(event.id, request_id),
         {"event_id": event.id, "request_id": request_id},
     )
+
+
+def _make_memory(
+    session,
+    user_id: int,
+    content: str,
+    *,
+    approved_at: datetime | None = None,
+    archived: bool = False,
+) -> Memory:
+    """One approved memory row; ``archived=True`` is the soft-delete detach."""
+    memory = Memory(
+        user_id=user_id,
+        content=content,
+        source_event_ids=[],
+        approved_at=approved_at or datetime.now(timezone.utc),
+        archived_at=datetime.now(timezone.utc) if archived else None,
+    )
+    session.add(memory)
+    session.flush()
+    return memory
 
 
 def _result(candidates, *, provider="fake-provider", model="fake-model-1"):
@@ -579,6 +605,151 @@ def test_null_summary_is_not_rendered_in_prompt(alembic_runner, session):
     assert "summary:" not in prompt
     assert "intent: 问进度" in prompt
     assert len(prompt.splitlines()) == 3
+
+
+# --------------------------------------------------------------------------
+# approved memories reach the prompt (design §9.1 / §11.10)
+# --------------------------------------------------------------------------
+
+
+def test_generation_renders_approved_memories_and_records_ids(
+    alembic_runner, session, fake_gateway
+):
+    """Two approved memories are sent and recorded; detaching one drops it.
+
+    This is the acceptance criterion for the memory half of the product: a
+    user who approves a memory sees it change the reply, and ``used_memory_ids``
+    names exactly the memories whose text was sent.
+    """
+    alembic_runner.upgrade("head")
+    event = _make_event(session, content="下周的安排是什么？")
+    first = _make_memory(session, event.user_id, "用户每周一上午开周会。")
+    second = _make_memory(session, event.user_id, "用户习惯用中文沟通。")
+    session.commit()
+
+    task = _make_task(session, event, request_id="mem-accept")
+    orchestrator.run(session, task)
+    session.commit()
+
+    system, _user = fake_gateway[0]
+    assert "用户每周一上午开周会。" in system
+    assert "用户习惯用中文沟通。" in system
+    for row in session.execute(select(ReplyCandidate)).scalars():
+        assert sorted(row.used_memory_ids) == sorted([first.id, second.id])
+
+    # Detach one: archive it and generate again under a new request id.
+    first_row = session.get(Memory, first.id)
+    first_row.archived_at = datetime.now(timezone.utc)
+    session.commit()
+
+    task_two = _make_task(session, event, request_id="mem-after-detach")
+    orchestrator.run(session, task_two)
+    session.commit()
+
+    system_two, _user = fake_gateway[-1]
+    assert "用户每周一上午开周会。" not in system_two
+    assert "用户习惯用中文沟通。" in system_two
+
+    second_set = session.execute(
+        select(ReplyCandidate).where(
+            ReplyCandidate.request_id == "mem-after-detach"
+        )
+    ).scalars().all()
+    assert second_set
+    for row in second_set:
+        assert row.used_memory_ids == [second.id]
+
+
+def test_no_memories_means_no_section_and_empty_ids(alembic_runner, session):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    session.commit()
+
+    section, ids = build_memory_section(session, event.user_id)
+
+    assert section == ""
+    assert ids == []
+
+
+def test_archived_and_foreign_memories_are_never_rendered(
+    alembic_runner, session
+):
+    """Only this user's non-archived approved memories are eligible.
+
+    ``memories.approved_at`` is ``NOT NULL`` in the schema, so every row is by
+    definition approved; the two ways a row can still be ineligible are being
+    archived and belonging to another user.
+    """
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    _make_memory(session, event.user_id, "我的已批准记忆")
+    _make_memory(session, event.user_id, "已归档记忆", archived=True)
+    other_user, _ = _seed_user_source(session)
+    _make_memory(session, other_user.id, "别人的记忆")
+    session.commit()
+
+    section, ids = build_memory_section(session, event.user_id)
+
+    assert "我的已批准记忆" in section
+    assert "已归档记忆" not in section
+    assert "别人的记忆" not in section
+    assert len(ids) == 1
+
+
+def test_memory_section_is_budgeted_and_records_only_rendered_ids(
+    alembic_runner, session
+):
+    """Over-budget memories are dropped at a boundary; only sent ids count."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    # Three long memories; a small budget fits the header and one memory.
+    contents = [
+        "第一条记忆" + "甲" * 40,
+        "第二条记忆" + "乙" * 40,
+        "第三条记忆" + "丙" * 40,
+    ]
+    memories = [_make_memory(session, event.user_id, text) for text in contents]
+    session.commit()
+
+    budget = len(_MEMORY_HEADER) + len(contents[0]) + 10
+    section, ids = build_memory_section(session, event.user_id, budget=budget)
+
+    assert len(section) <= budget
+    assert section.startswith(_MEMORY_HEADER)
+    # Every recorded id belongs to text that is in the section.
+    by_id = {memory.id: memory.content for memory in memories}
+    for memory_id in ids:
+        assert by_id[memory_id][:15] in section
+    # A memory that did not fit is neither rendered nor recorded.
+    for memory in memories:
+        if memory.id not in ids:
+            assert memory.content not in section
+    assert len(ids) < len(memories)
+
+
+def test_memory_section_uses_newest_first(alembic_runner, session):
+    """V1 orders by recency, newest first — no relevance ranking (documented)."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    older = _make_memory(
+        session,
+        event.user_id,
+        "较旧的记忆",
+        approved_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    )
+    newer = _make_memory(
+        session,
+        event.user_id,
+        "较新的记忆",
+        approved_at=datetime(2024, 6, 1, tzinfo=timezone.utc),
+    )
+    session.commit()
+
+    section, ids = build_memory_section(session, event.user_id)
+
+    # Both fit; the newer appears first.
+    assert ids == [newer.id, older.id]
+    assert section.index("较新的记忆") < section.index("较旧的记忆")
 
 
 def test_invalid_model_output_is_permanent(alembic_runner, session, monkeypatch):
