@@ -810,16 +810,60 @@ def test_criterion_10b_no_memory_means_empty_used_memory_ids(client):
 # --------------------------------------------------------------------------
 
 
-def test_criterion_11_model_key_absent_from_frontend(client, caplog):
-    # Run one real (stubbed) model call while capturing every log record.
-    with caplog.at_level(logging.DEBUG):
-        user_id, source_id = _seed_user_source("crit11")
-        assert _post_import(
-            client, "[2024-01-01 10:00] 张三: 你好\n", source_id
-        ).status_code == 200
-        _drain_worker()
+class _CollectingHandler(logging.Handler):
+    """Collect every record a specific logger emits, regardless of handlers.
 
-    log_text = "\n".join(record.getMessage() for record in caplog.records)
+    ``caplog`` works through the root logger, but ``alembic/env.py`` calls
+    ``logging.config.fileConfig()`` with the default
+    ``disable_existing_loggers=True``. That disables ``app.model_gateway`` — the
+    one module that holds the key — so ``caplog`` never sees its records and an
+    assertion over ``caplog`` alone would pass no matter what that module logs.
+    A handler attached directly to the logger, plus re-enabling it, makes the
+    assertion able to fail.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def test_criterion_11_model_key_absent_from_frontend(client, caplog):
+    # The key lives only in app.model_gateway, whose logger alembic's
+    # fileConfig() disables. Re-enable it and attach a handler directly for the
+    # duration of the call, restoring both afterwards.
+    gateway_logger = logging.getLogger("app.model_gateway")
+    handler = _CollectingHandler()
+    was_disabled = gateway_logger.disabled
+    was_level = gateway_logger.level
+    gateway_logger.disabled = False
+    # Effective level is checked before handlers; root is WARNING after
+    # fileConfig(), so a successful call's INFO line would be filtered unless
+    # the logger itself is lowered too.
+    gateway_logger.setLevel(logging.DEBUG)
+    gateway_logger.addHandler(handler)
+    try:
+        # Run one real (stubbed) model call while capturing every log record.
+        with caplog.at_level(logging.DEBUG):
+            user_id, source_id = _seed_user_source("crit11")
+            assert _post_import(
+                client, "[2024-01-01 10:00] 张三: 你好\n", source_id
+            ).status_code == 200
+            _drain_worker()
+    finally:
+        gateway_logger.removeHandler(handler)
+        gateway_logger.disabled = was_disabled
+        gateway_logger.setLevel(was_level)
+
+    # A live capture must have seen the gateway's own record; without this the
+    # "no key in logs" assertion could be satisfied by an empty capture.
+    assert handler.records, (
+        "app.model_gateway emitted no records during the call: the log "
+        "assertion below would be vacuous"
+    )
+    log_text = "\n".join(handler.format(record) for record in handler.records)
     assert API_KEY_SENTINEL not in log_text
 
     frontend_files = [
