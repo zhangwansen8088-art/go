@@ -372,3 +372,182 @@ def test_delete_requires_user_id(client):
         happened_at=_base_time(),
     )
     assert client.delete(f"/api/events/{event_id}").status_code == 422
+
+
+# --------------------------------------------------------------------------
+# POST /api/events/{id}/analyze — retry a failed analysis (the dead-end fix)
+# --------------------------------------------------------------------------
+
+
+def _seed_failed_analysis(event_id: int) -> int:
+    """Leave the event's analysis task exactly as a terminal failure does.
+
+    One ``failed`` task under the canonical idempotency key, at its attempt
+    cap, with the matching outbox row already sent — so a naive re-enqueue
+    would just hand this row back and do nothing.
+    """
+    from app.db import SessionLocal
+    from app.models.task import Outbox, Task
+    from app.tasks import idempotency
+
+    key = idempotency.event_analysis(event_id, idempotency.PIPELINE_VERSION)
+    with SessionLocal() as session:
+        task = Task(
+            task_type="event_analysis",
+            idempotency_key=key,
+            payload={"event_id": event_id},
+            status="failed",
+            attempts=3,
+            error="PermanentTaskError: analysis response was not valid JSON",
+            finished_at=datetime.now(timezone.utc),
+        )
+        session.add(task)
+        session.flush()
+        session.add(
+            Outbox(
+                task_id=task.id,
+                attempts=0,
+                sent_at=datetime.now(timezone.utc),
+            )
+        )
+        session.commit()
+        return task.id
+
+
+def test_reanalyze_rearms_the_failed_task_and_a_second_attempt_runs(client, monkeypatch):
+    """The core requirement: a second manual attempt must actually run."""
+    from app import model_gateway, worker
+    from app.db import SessionLocal
+    from app.models.event import Event
+    from app.models.task import Outbox, Task
+    from sqlalchemy import func, select
+
+    mine = _make_user_source("reanalyze")
+    event_id = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="A",
+        content="重新分析我",
+        status="analysis_failed",
+        happened_at=_base_time(),
+    )
+    task_id = _seed_failed_analysis(event_id)
+
+    response = client.post(
+        f"/api/events/{event_id}/analyze", params={"user_id": mine.user_id}
+    )
+    assert response.status_code == 202, response.text
+    assert response.json() == {"task_id": task_id, "status": "queued"}
+
+    # The canonical row was re-armed in place (no duplicate task), with a full
+    # budget, no leftover error, and a delivery waiting to go out again.
+    with SessionLocal() as session:
+        task = session.get(Task, task_id)
+        assert task.status == "queued"
+        assert task.attempts == 0
+        assert task.error is None
+        assert task.finished_at is None
+        assert task.lease_until is None
+        outbox = session.execute(
+            select(Outbox).where(Outbox.task_id == task_id)
+        ).scalar_one()
+        assert outbox.sent_at is None
+        duplicates = session.execute(
+            select(func.count())
+            .select_from(Task)
+            .where(Task.idempotency_key == task.idempotency_key)
+        ).scalar_one()
+        assert duplicates == 1
+
+    # A real worker iteration on the re-armed row succeeds.
+    monkeypatch.setattr(
+        model_gateway,
+        "generate",
+        lambda system, user: model_gateway.ModelResult(
+            content='{"summary": "重新分析成功。", "intent": "重试"}',
+            provider="fake",
+            model="fake",
+            input_tokens=3,
+            output_tokens=2,
+        ),
+    )
+    with SessionLocal() as session:
+        assert worker.process_one(session, "w1") is True
+
+    with SessionLocal() as session:
+        assert session.get(Event, event_id).status == "ready"
+        assert session.get(Task, task_id).status == "succeeded"
+
+    detail = client.get(
+        f"/api/events/{event_id}", params={"user_id": mine.user_id}
+    ).json()
+    assert detail["analysis_status"] == "ready"
+    assert detail["has_analysis"] is True
+    assert detail["analysis"]["summary"] == "重新分析成功。"
+
+
+def test_reanalyze_is_user_scoped_and_rejects_other_statuses(client):
+    mine = _make_user_source("rean-owner")
+    theirs = _make_user_source("rean-stranger")
+    base = _base_time()
+
+    other_failed = _make_event(
+        theirs.user_id,
+        theirs.source_id,
+        sender="B",
+        content="not yours",
+        status="analysis_failed",
+        happened_at=base,
+    )
+    other_task = _seed_failed_analysis(other_failed)
+
+    deleted = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="C",
+        content="gone",
+        status="analysis_failed",
+        happened_at=base,
+        deleted=True,
+    )
+
+    ready = _make_event(
+        mine.user_id,
+        mine.source_id,
+        sender="D",
+        content="already analyzed",
+        status="ready",
+        happened_at=base + timedelta(minutes=1),
+    )
+
+    # Another user's event, and a deleted one, are indistinguishable 404s.
+    assert (
+        client.post(
+            f"/api/events/{other_failed}/analyze", params={"user_id": mine.user_id}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/events/{deleted}/analyze", params={"user_id": mine.user_id}
+        ).status_code
+        == 404
+    )
+    # A ready event is a 409 — there is nothing to retry.
+    assert (
+        client.post(
+            f"/api/events/{ready}/analyze", params={"user_id": mine.user_id}
+        ).status_code
+        == 409
+    )
+    # ``user_id`` is required, as on every other route.
+    assert client.post(f"/api/events/{ready}/analyze").status_code == 422
+
+    # None of the rejected calls touched the other user's task.
+    from app.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        row = session.get(Task, other_task)
+        assert row.status == "failed"
+        assert row.attempts == 3

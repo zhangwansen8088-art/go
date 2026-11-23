@@ -629,7 +629,17 @@
     }
     if (event.status === "analysis_failed") {
       el.innerHTML =
-        '<div class="hint bad">分析失败，无法生成回复。请检查模型配置后重新导入这条事件。</div>';
+        '<div class="hint bad">分析失败，无法生成回复。可检查模型配置后点击“重新分析”再试一次。</div>' +
+        '<div class="action-bar">' +
+        '<button id="reanalyze-btn" class="btn primary" type="button">重新分析</button>' +
+        '<span id="reanalyze-msg" class="msg"></span>' +
+        "</div>";
+      const button = $("#reanalyze-btn");
+      if (button) {
+        button.addEventListener("click", function () {
+          reanalyzeEvent(event.id);
+        });
+      }
       return;
     }
     if (!event.has_analysis || !event.analysis) {
@@ -809,6 +819,29 @@
       buttons.forEach(function (b) {
         b.disabled = false;
       });
+    }
+  }
+
+  async function reanalyzeEvent(eventId) {
+    if (!requireUserId()) return;
+    const button = $("#reanalyze-btn");
+    if (button) button.disabled = true;
+    setMsg("reanalyze-msg", "正在提交重新分析…", "info");
+    try {
+      await api(
+        "/api/events/" +
+          encodeURIComponent(eventId) +
+          "/analyze?user_id=" +
+          encodeURIComponent(state.userId),
+        { method: "POST" }
+      );
+      setMsg("reanalyze-msg", "已重新提交，正在等待分析…", "info");
+      // The event is ``analyzing`` again now, so a fresh load restarts the
+      // detail poll and replaces this "failed" panel with the live one.
+      loadDetail();
+    } catch (err) {
+      setMsg("reanalyze-msg", "重新分析失败：" + err.message, "error");
+      if (button) button.disabled = false;
     }
   }
 

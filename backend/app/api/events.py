@@ -22,6 +22,7 @@ from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
 from app.models.reply_candidate import ReplyCandidate
 from app.models.source import DataSource
+from app.models.task import Outbox, Task
 from app.tasks import idempotency
 from app.tasks.create import create_task
 
@@ -57,7 +58,7 @@ def _existing_external_ids(
     )
 
 
-def _queue_event_analysis(session: Session, event: Event) -> None:
+def _queue_event_analysis(session: Session, event: Event) -> Task:
     """Queue the per-event analysis task in the caller's transaction (Task 3).
 
     The event row and its task/outbox rows commit together, so a stored event
@@ -65,12 +66,69 @@ def _queue_event_analysis(session: Session, event: Event) -> None:
     ``event-analysis:{event_id}:{pipeline_version}``, so an event never gets a
     second analysis task for the same pipeline version.
     """
-    create_task(
+    return create_task(
         session,
         "event_analysis",
         idempotency.event_analysis(event.id, idempotency.PIPELINE_VERSION),
         {"event_id": event.id},
     )
+
+
+def _rearm_failed_analysis(session: Session, event: Event) -> Task:
+    """Make this event's analysis runnable again, reusing its one task row.
+
+    The idempotency key ``event-analysis:{event_id}:{pipeline_version}`` is
+    the invariant "one analysis per event per pipeline version", and a UNIQUE
+    index backs it — so a fresh ``create_task`` here would simply hand back
+    the old, already-``failed`` row and a manual retry would do nothing. We
+    therefore **reset that same row** rather than mint a new key shape:
+
+    * ``status='queued'`` and ``attempts=0`` (plus the lease/finish columns
+      cleared) make it claimable again with a full retry budget;
+    * the outbox row is un-sent (``sent_at=NULL``, ``attempts=0``) so the
+      relay republishes the id — a reset alone would leave it waiting only on
+      the worker's slower database poll;
+    * ``event.status`` is left alone: ``analyze_event.mark_started`` moves a
+      ``analysis_failed`` event to ``analyzing`` in the claim transaction.
+
+    Chosen over bumping an attempt component into the key because it keeps
+    the idempotency key meaningful, keeps the history of prior attempts in the
+    same row, and cannot accumulate an unbounded number of task rows from
+    repeated retries.
+    """
+    task = session.execute(
+        select(Task).where(
+            Task.idempotency_key
+            == idempotency.event_analysis(event.id, idempotency.PIPELINE_VERSION)
+        )
+    ).scalar_one_or_none()
+    if task is None:  # pragma: no cover - every stored event queued one
+        # Defensive: an event written outside the import path has no task.
+        task = _queue_event_analysis(session, event)
+        return task
+
+    task.status = "queued"
+    task.attempts = 0
+    task.worker_id = None
+    task.lease_until = None
+    task.rate_limited_until = None
+    task.error = None
+    task.result_ref = None
+    task.started_at = None
+    task.finished_at = None
+    session.flush()
+
+    outbox = session.execute(
+        select(Outbox).where(Outbox.task_id == task.id)
+    ).scalar_one_or_none()
+    if outbox is None:  # pragma: no cover - task creation writes both
+        session.add(Outbox(task_id=task.id))
+    else:
+        outbox.sent_at = None
+        outbox.attempts = 0
+        outbox.last_error = None
+    session.flush()
+    return task
 
 
 @router.post("/import")
@@ -325,6 +383,46 @@ def get_event(
         "candidate_count": count,
         "has_candidates": count > 0,
     }
+
+
+@router.post("/{event_id}/analyze", status_code=202)
+def analyze_event_now(
+    event_id: int,
+    user_id: int,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Re-run analysis for one event (the ``analysis_failed`` retry route).
+
+    Re-importing cannot recover a failed event: ``external_id`` is unchanged,
+    so import skips it, and there is no other way to ask for analysis again.
+    This is that way. Only an ``analysis_failed`` event is accepted — the
+    status whose only exit was the dead end the UI described.
+
+    Ownership is enforced exactly like the read/delete routes: another user's
+    event, or a deleted one, is an indistinguishable ``404``. A live event in
+    any other status is ``409`` — re-analysing ``received``/``analyzing`` would
+    duplicate in-flight work, and a ``ready`` event already has its analysis
+    (a re-run under the same pipeline version would insert nothing and only
+    churn a model call).
+
+    The idempotency key already exists for this event, so the existing task is
+    reset to ``queued`` rather than a second one being minted; see
+    :func:`_rearm_failed_analysis` for why. The reset and its outbox re-arm
+    commit together, so the 202 means "claimable now", not "maybe later".
+    """
+    event = _load_live_event_for_user(session, event_id, user_id)
+    if event.status != "analysis_failed":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "only an analysis_failed event can be re-analyzed "
+                f"(this event is {event.status!r})"
+            ),
+        )
+
+    task = _rearm_failed_analysis(session, event)
+    session.commit()
+    return {"task_id": task.id, "status": "queued"}
 
 
 @router.delete("/{event_id}", status_code=204)
