@@ -382,6 +382,61 @@ body {
   background: var(--surface);
 }
 
+/* ---------- usage ---------- */
+
+.usage-panel .panel-head {
+  align-items: center;
+}
+
+.usage-panel .panel-head h2 {
+  flex: 0 0 auto;
+}
+
+.usage-panel .panel-head .sub {
+  flex: 1 1 auto;
+  text-align: right;
+}
+
+.usage-body {
+  font-size: 13.5px;
+  min-height: 1.4em;
+}
+
+.usage-loading,
+.usage-empty {
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.usage-error {
+  color: var(--bad);
+  font-size: 13px;
+}
+
+.usage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 26px;
+  color: var(--muted);
+}
+
+.usage-row strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+}
+
+.usage-warn {
+  margin: 10px 0 0;
+  border-left: 3px solid #e5b64d;
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+
 /* ---------- event list ---------- */
 
 .event-list {

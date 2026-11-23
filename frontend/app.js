@@ -357,6 +357,12 @@
     stopTimer("persona", "persona-poll");
     const savedSource = readSaved(SOURCE_KEY);
     $("#app").innerHTML =
+      '<section class="panel usage-panel">' +
+      '<div class="panel-head"><h2>本月用量</h2>' +
+      '<span class="sub" id="usage-note"></span>' +
+      '<button id="refresh-usage" class="btn small" type="button">刷新</button></div>' +
+      '<div id="usage-body" class="usage-body"><span class="usage-loading">读取中…</span></div>' +
+      "</section>" +
       '<section class="panel">' +
       '<div class="panel-head"><h2>导入聊天记录</h2><span class="sub">单个文件 ≤ 5 MB</span></div>' +
       '<div class="row">' +
@@ -383,6 +389,7 @@
       "</section>";
 
     $("#import-btn").addEventListener("click", importFile);
+    $("#refresh-usage").addEventListener("click", loadUsage);
     $("#new-source").addEventListener("click", createDataSource);
     $("#refresh-events").addEventListener("click", function () {
       loadEvents();
@@ -391,6 +398,70 @@
       setMsg("import-msg", "", "info");
     });
     loadEvents();
+    loadUsage();
+  }
+
+  /* ---------- usage ---------- */
+
+  function _utcDate(d) {
+    return d.toISOString().slice(0, 10);
+  }
+
+  function _fmtTokens(n) {
+    const value = Number(n) || 0;
+    return value.toLocaleString("zh-CN");
+  }
+
+  async function loadUsage() {
+    if (!state.userId) return;
+    const body = $("#usage-body");
+    if (!body) return;
+
+    const now = new Date();
+    const from = _utcDate(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
+    const to = _utcDate(now);
+
+    let data;
+    try {
+      data = await api(
+        "/api/usage?user_id=" +
+          encodeURIComponent(state.userId) +
+          "&from=" +
+          from +
+          "&to=" +
+          to
+      );
+    } catch (err) {
+      body.innerHTML =
+        '<span class="usage-error">用量读取失败：' + esc(err.message) + "</span>";
+      return;
+    }
+
+    if (!data.total_calls) {
+      body.innerHTML =
+        '<span class="usage-empty">本月还没有模型调用。导入并分析事件后会在这里累计。</span>';
+      return;
+    }
+
+    const failing =
+      (data.recording_failures || 0) + (data.uncounted_calls || 0) > 0;
+
+    body.innerHTML =
+      '<div class="usage-row">' +
+      "<span><strong>" + _fmtTokens(data.total_calls) + "</strong> 次调用</span>" +
+      "<span>输入 <strong>" + _fmtTokens(data.total_input_tokens) + "</strong> tokens</span>" +
+      "<span>输出 <strong>" + _fmtTokens(data.total_output_tokens) + "</strong> tokens</span>" +
+      "</div>" +
+      (failing
+        ? '<p class="usage-warn">有 ' +
+          (data.recording_failures || 0) +
+          " 次记账失败、" +
+          (data.uncounted_calls || 0) +
+          " 次调用未归属，上面的数字偏低。这是本进程的计数，服务端日志里有明细。</p>"
+        : "");
+
+    const note = $("#usage-note");
+    if (note) note.textContent = from + " 至 " + to;
   }
 
   async function createDataSource() {
