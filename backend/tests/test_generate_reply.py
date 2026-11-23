@@ -191,8 +191,8 @@ def _fresh(session, model, pk):
 
 
 def test_new_request_id_allows_regeneration(client, ready_event):
-    first = client.post(f"/api/events/{ready_event.id}/replies")
-    second = client.post(f"/api/events/{ready_event.id}/replies")
+    first = client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id})
+    second = client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id})
 
     assert first.status_code in (200, 202)
     assert second.status_code in (200, 202)
@@ -202,8 +202,8 @@ def test_new_request_id_allows_regeneration(client, ready_event):
 
 
 def test_each_generation_queues_its_own_task(client, ready_event):
-    first = client.post(f"/api/events/{ready_event.id}/replies").json()
-    second = client.post(f"/api/events/{ready_event.id}/replies").json()
+    first = client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).json()
+    second = client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).json()
 
     from app.db import SessionLocal
 
@@ -223,7 +223,7 @@ def test_each_generation_queues_its_own_task(client, ready_event):
 
 
 def test_post_replies_unknown_event_is_404(client):
-    response = client.post("/api/events/999999/replies")
+    response = client.post("/api/events/999999/replies", params={"user_id": 1})
     assert response.status_code == 404
 
 
@@ -236,8 +236,8 @@ def test_two_requests_produce_two_candidate_sets(
     from app.main import create_app
 
     with TestClient(create_app()) as fresh_client:
-        first = fresh_client.post(f"/api/events/{ready_event.id}/replies").json()
-        second = fresh_client.post(f"/api/events/{ready_event.id}/replies").json()
+        first = fresh_client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).json()
+        second = fresh_client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).json()
 
     # Run both queued generation tasks.
     assert worker.process_one(session, "w1") is True
@@ -281,7 +281,7 @@ def test_get_replies_returns_candidates(client, ready_event):
         )
         session.commit()
 
-    response = client.get(f"/api/events/{ready_event.id}/replies")
+    response = client.get(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id})
     assert response.status_code == 200
     body = response.json()
     assert [item["content"] for item in body] == ["第一版", "第二版"]
@@ -290,7 +290,7 @@ def test_get_replies_returns_candidates(client, ready_event):
 
 
 def test_get_replies_unknown_event_is_404(client):
-    assert client.get("/api/events/999999/replies").status_code == 404
+    assert client.get("/api/events/999999/replies", params={"user_id": 1}).status_code == 404
 
 
 def test_get_replies_filters_by_request_id(client, ready_event):
@@ -325,17 +325,19 @@ def test_get_replies_filters_by_request_id(client, ready_event):
         )
         session.commit()
 
-    everything = client.get(f"/api/events/{ready_event.id}/replies").json()
+    everything = client.get(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).json()
     assert {item["content"] for item in everything} == {"A1", "A2", "B1"}
 
     only_a = client.get(
-        f"/api/events/{ready_event.id}/replies", params={"request_id": "req-a"}
+        f"/api/events/{ready_event.id}/replies",
+        params={"user_id": ready_event.user_id, "request_id": "req-a"},
     ).json()
     assert [item["content"] for item in only_a] == ["A1", "A2"]
     assert {item["request_id"] for item in only_a} == {"req-a"}
 
     none = client.get(
-        f"/api/events/{ready_event.id}/replies", params={"request_id": "missing"}
+        f"/api/events/{ready_event.id}/replies",
+        params={"user_id": ready_event.user_id, "request_id": "missing"},
     ).json()
     assert none == []
 
@@ -357,8 +359,8 @@ def test_soft_deleted_event_replies_are_not_visible(client, ready_event):
         )
         session.commit()
 
-    assert client.get(f"/api/events/{ready_event.id}/replies").status_code == 404
-    assert client.post(f"/api/events/{ready_event.id}/replies").status_code == 404
+    assert client.get(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).status_code == 404
+    assert client.post(f"/api/events/{ready_event.id}/replies", params={"user_id": ready_event.user_id}).status_code == 404
 
 
 # --------------------------------------------------------------------------
@@ -624,6 +626,7 @@ def test_feedback_records_edit_content(client, candidate):
     response = client.post(
         "/api/feedback",
         json={
+            "user_id": candidate.user_id,
             "candidate_id": candidate.id,
             "action": "edited",
             "final_content": "改过的",
@@ -641,7 +644,11 @@ def test_feedback_records_edit_content(client, candidate):
 
 @pytest.mark.parametrize("payload_missing", [True, False])
 def test_edited_feedback_requires_final_content(client, candidate, payload_missing):
-    body = {"candidate_id": candidate.id, "action": "edited"}
+    body = {
+        "user_id": candidate.user_id,
+        "candidate_id": candidate.id,
+        "action": "edited",
+    }
     if not payload_missing:
         body["final_content"] = "   "
 
@@ -656,7 +663,8 @@ def test_edited_feedback_requires_final_content(client, candidate, payload_missi
 
 def test_feedback_unknown_candidate_is_rejected(client):
     response = client.post(
-        "/api/feedback", json={"candidate_id": 999999, "action": "accepted"}
+        "/api/feedback",
+        json={"user_id": 1, "candidate_id": 999999, "action": "accepted"},
     )
     assert response.status_code == 404
 
@@ -669,7 +677,8 @@ def test_feedback_unknown_candidate_is_rejected(client):
 def test_feedback_other_action_rejects_unknown_candidate(client):
     for action in ("accepted", "rejected", "regenerated"):
         response = client.post(
-            "/api/feedback", json={"candidate_id": 424242, "action": action}
+            "/api/feedback",
+            json={"user_id": 1, "candidate_id": 424242, "action": action},
         )
         assert response.status_code == 404
 
@@ -678,6 +687,7 @@ def test_feedback_event_mismatch_is_rejected(client, candidate, other_event):
     response = client.post(
         "/api/feedback",
         json={
+            "user_id": candidate.user_id,
             "candidate_id": candidate.id,
             "event_id": other_event.id,
             "action": "accepted",
@@ -695,6 +705,7 @@ def test_feedback_accepts_matching_event_id(client, candidate):
     response = client.post(
         "/api/feedback",
         json={
+            "user_id": candidate.user_id,
             "candidate_id": candidate.id,
             "event_id": candidate.event_id,
             "action": "accepted",
@@ -705,7 +716,12 @@ def test_feedback_accepts_matching_event_id(client, candidate):
 
 def test_feedback_rejects_invalid_action(client, candidate):
     response = client.post(
-        "/api/feedback", json={"candidate_id": candidate.id, "action": "liked"}
+        "/api/feedback",
+        json={
+            "user_id": candidate.user_id,
+            "candidate_id": candidate.id,
+            "action": "liked",
+        },
     )
     assert response.status_code == 422
 
@@ -731,6 +747,7 @@ def test_feedback_does_not_create_a_memory(client, session, candidate):
     response = client.post(
         "/api/feedback",
         json={
+            "user_id": candidate.user_id,
             "candidate_id": candidate.id,
             "action": "edited",
             "final_content": "改过的",

@@ -1,3 +1,13 @@
+"""FastAPI application assembly.
+
+**Security note for V1.** There is no auth layer: every request states its
+``user_id`` explicitly and ownership is checked per object. Object ids are
+enumerable integers, so the API must not be exposed to the public internet as
+it stands, and cross-origin browser access is closed by default (the frontend
+is served same-origin). Set ``ALLOWED_ORIGINS`` only for a local separate
+static server; do not combine allow-all CORS, no auth and enumerable ids.
+"""
+
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -12,26 +22,39 @@ from app.api.memories import router as memories_router
 from app.api.persona import router as persona_router
 from app.api.replies import router as replies_router
 from app.api.usage import router as usage_router
+from app.config import settings
 from app.db import SessionLocal
 
 #: ``backend/app/main.py`` → repo root → ``frontend/``. Served same-origin so
 #: the page needs no CORS at all; the mount is skipped when the directory is
-#: absent (e.g. a backend-only checkout, or the test suite).
+#: absent (e.g. a backend-only checkout, or the test suite). Only public
+#: static assets belong here — ``StaticFiles`` serves every file in the
+#: directory, so never place a ``.env``, sourcemap or server-side source in it.
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+
+
+def _allowed_origins() -> list[str]:
+    """Configured cross-origin browser origins (empty means CORS is off)."""
+    return [
+        origin.strip()
+        for origin in settings.allowed_origins.split(",")
+        if origin.strip()
+    ]
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Super-agent API")
-    # V1 has no auth and every call states its ``user_id`` explicitly. Allowing
-    # any origin lets ``python3 -m http.server`` host the frontend during
-    # development; it grants nothing the API does not already expose to a
-    # direct HTTP client.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    origins = _allowed_origins()
+    if origins:
+        # Off by default: V1 has no auth and object ids are enumerable, so an
+        # allow-all policy would let any page in any browser read and write
+        # another user's objects. A separate static dev server opts in here.
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     app.include_router(events_router)
     app.include_router(replies_router)
     app.include_router(feedback_router)

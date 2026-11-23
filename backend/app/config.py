@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     model_base_url: str | None = None
     model_name: str | None = None
     model_api_key: str | None = None
+    #: Comma-separated browser origins allowed to call the API cross-origin.
+    #: Empty by default: the frontend is served same-origin, so CORS is off.
+    #: V1 has no auth and ids are enumerable, so this must stay empty unless
+    #: a separate static dev server is needed — never for a public deployment.
+    allowed_origins: str = ""
 
 
 settings = Settings()

@@ -698,7 +698,10 @@
     if (id == null) return;
     try {
       const rows = await api(
-        "/api/events/" + encodeURIComponent(id) + "/replies"
+        "/api/events/" +
+          encodeURIComponent(id) +
+          "/replies?user_id=" +
+          encodeURIComponent(state.userId)
       );
       if (state.detailEventId !== id) return;
       renderCandidates(rows);
@@ -788,7 +791,11 @@
     });
     showCandidateFeedback(feedbackEl, "提交中…", "ok");
     try {
-      const body = { candidate_id: candidateId, action: action };
+      const body = {
+        user_id: Number(state.userId),
+        candidate_id: candidateId,
+        action: action,
+      };
       if (action === "edited") body.final_content = finalContent;
       await api("/api/feedback", { method: "POST", json: body });
       state.feedback.set(candidateId, action);
@@ -812,7 +819,10 @@
     setMsg("generate-msg", "提交生成请求…", "info");
     try {
       const data = await api(
-        "/api/events/" + encodeURIComponent(eventId) + "/replies",
+        "/api/events/" +
+          encodeURIComponent(eventId) +
+          "/replies?user_id=" +
+          encodeURIComponent(state.userId),
         { method: "POST" }
       );
       setMsg("generate-msg", "", "info");
@@ -867,7 +877,9 @@
           "/api/events/" +
             encodeURIComponent(eventId) +
             "/replies?request_id=" +
-            encodeURIComponent(requestId)
+            encodeURIComponent(requestId) +
+            "&user_id=" +
+            encodeURIComponent(state.userId)
         );
         if (token !== state.candidateToken) return;
         if (rows.length > 0) {
