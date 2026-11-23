@@ -379,6 +379,9 @@
       '<button id="new-source" class="btn ghost" type="button" title="新建一个数据源并自动填入">' +
       "新建" +
       "</button>" +
+      '<button id="revoke-source" class="btn ghost danger" type="button" title="撤销这个数据源，之后导入会被拒绝">' +
+      "撤销" +
+      "</button>" +
       "</div></div>" +
       '<div class="field"><label for="import-file">导出文件</label>' +
       '<input id="import-file" type="file" accept=".txt,text/plain" /></div>' +
@@ -402,6 +405,7 @@
       shiftUsageMonth(1);
     });
     $("#new-source").addEventListener("click", createDataSource);
+    $("#revoke-source").addEventListener("click", revokeDataSource);
     $("#refresh-events").addEventListener("click", function () {
       loadEvents();
     });
@@ -581,6 +585,39 @@
         : "") +
       _usageBars(data.by_day) +
       _usageTypes(data.by_type);
+  }
+
+  async function revokeDataSource() {
+    if (!requireUserId()) return;
+
+    const sourceId = Number($("#source-id") && $("#source-id").value);
+    if (!Number.isInteger(sourceId) || sourceId < 1) {
+      setMsg("import-msg", "请先填写要撤销的数据源 ID。", "error");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "撤销数据源 " + sourceId + "？\n撤销后这个来源的新导入会被拒绝；已导入的事件保留。"
+    );
+    if (!confirmed) return;
+
+    const button = $("#revoke-source");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/data-sources/" + sourceId + "/revoke", {
+        method: "POST",
+        json: { user_id: Number(state.userId) },
+      });
+      setMsg(
+        "import-msg",
+        "数据源 " + sourceId + " 已撤销，之后从这个来源导入会被拒绝。",
+        "success"
+      );
+    } catch (err) {
+      setMsg("import-msg", "撤销失败：" + err.message, "error");
+    } finally {
+      if (button) button.disabled = false;
+    }
   }
 
   async function createDataSource() {
