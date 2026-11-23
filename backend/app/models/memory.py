@@ -4,7 +4,10 @@ In V1 a row here is created **only** by the human review endpoint
 (``POST /api/memories/proposals/{id}/review`` with ``action=approve``), in the
 same transaction that marks the proposal approved. No workflow writes this
 table, which is what keeps "the system never remembers anything on its own"
-true. ``archived_at`` is the soft-delete marker reserved for a later task.
+true. ``proposal_id`` records which review produced the row, so a memory can
+always be audited back to its proposal (two approvals of the same content
+after a reject/re-propose cycle stay distinguishable). ``archived_at`` is the
+soft-delete marker reserved for a later task.
 """
 
 from datetime import datetime
@@ -38,6 +41,10 @@ class Memory(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id"), nullable=False
+    )
+    # The proposal whose approval produced this memory (audit trail).
+    proposal_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("memory_proposals.id"), nullable=True
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     source_event_ids: Mapped[list[int]] = mapped_column(

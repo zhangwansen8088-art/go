@@ -31,7 +31,7 @@ import json
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -179,10 +179,11 @@ def parse_proposal(content: str) -> tuple[str | None, list[int]]:
 
 
 def _owned_event_ids(session: Session, user_id: int, candidate_ids: list[int]) -> list[int]:
-    """Keep only ids of events that exist and belong to ``user_id``.
+    """Keep only ids of live events that belong to ``user_id``.
 
-    The model's suggestion is untrusted input: an id for another user's event
-    (or a non-existent one) must never be stored as this proposal's evidence.
+    The model's suggestion is untrusted input: an id for another user's event,
+    a soft-deleted event or a non-existent one must never be stored as this
+    proposal's evidence.
     """
     unique = sorted({event_id for event_id in candidate_ids if event_id > 0})
     if not unique:
@@ -190,14 +191,18 @@ def _owned_event_ids(session: Session, user_id: int, candidate_ids: list[int]) -
     owned = set(
         session.execute(
             select(Event.id).where(
-                Event.id.in_(unique), Event.user_id == user_id
+                Event.id.in_(unique),
+                Event.user_id == user_id,
+                Event.deleted_at.is_(None),
             )
         ).scalars()
     )
     dropped = len(unique) - len(owned)
     if dropped:
         logger.warning(
-            "dropped %d source_event_ids not owned by user_id=%s", dropped, user_id
+            "dropped %d source_event_ids not live events of user_id=%s",
+            dropped,
+            user_id,
         )
     return [event_id for event_id in unique if event_id in owned]
 
@@ -229,7 +234,12 @@ def run(session: Session, task: Task) -> ProposalResult:
                 source_event_ids=source_event_ids,
                 status="pending",
             )
-            .on_conflict_do_nothing()
+            # Target the pending partial index explicitly: an unrelated
+            # future unique violation on this table must not be swallowed.
+            .on_conflict_do_nothing(
+                index_elements=[MemoryProposal.user_id, text("md5(content)")],
+                index_where=text("status = 'pending'"),
+            )
             .returning(MemoryProposal.id)
         )
         proposal_id = session.execute(stmt).scalar_one_or_none()

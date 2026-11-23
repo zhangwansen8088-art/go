@@ -18,14 +18,13 @@ The human-review rules V1 depends on:
   first was approve or reject — is ``409 Conflict``; the CAS is also what
   makes two concurrent approvals produce exactly one memory.
 * **Evidence is re-validated at approval.** Every ``source_event_ids`` entry
-  must be an event owned by the proposal's user (``422`` otherwise, and the
-  proposal stays pending). A row whose evidence points at another user's
-  event can therefore never become a memory, even if it was inserted outside
-  the workflow.
+  must be a live (not soft-deleted) event owned by the proposal's user
+  (``422`` otherwise, and the proposal stays pending). A row whose evidence
+  points at another user's — or a deleted — event can therefore never become
+  a memory, even if it was inserted outside the workflow.
 * **Every lookup is user-scoped.** V1 has no auth header, so the caller names
-  the user: ``user_id`` is required on the list endpoint, and optional on
-  review (when present it must own the proposal, else ``404``; when absent
-  the proposal's own ``user_id`` scopes the operation).
+  the user: ``user_id`` is **required** on both endpoints. A proposal owned
+  by someone else is indistinguishable from a missing one (``404``).
 
 ``approve``/``reject`` and their past-tense spellings ``approved``/``rejected``
 are accepted; the stored status is always ``approved`` or ``rejected``.
@@ -60,8 +59,8 @@ _ACTION_STATUS: dict[str, str] = {
 
 class ReviewRequest(BaseModel):
     action: ReviewAction
-    #: Optional caller identity; when present it must own the proposal.
-    user_id: int | None = None
+    #: Required caller identity; it must own the proposal.
+    user_id: int
 
 
 def _serialize(proposal: MemoryProposal) -> dict[str, object]:
@@ -79,10 +78,12 @@ def _serialize(proposal: MemoryProposal) -> dict[str, object]:
 def _events_belong_to_user(
     session: Session, user_id: int, source_event_ids: list[int]
 ) -> bool:
-    """True when every referenced event exists and is owned by ``user_id``.
+    """True when every referenced event is live and owned by ``user_id``.
 
-    An empty list passes: a proposal with no evidence is weak but not
-    fraudulent, and rejecting it is the reviewer's job.
+    A soft-deleted event is not evidence: the user deleted the source, so a
+    memory must not outlive it. An empty list passes — a proposal with no
+    evidence is weak but not fraudulent, and rejecting it is the reviewer's
+    job.
     """
     unique = set(source_event_ids)
     if not unique:
@@ -90,7 +91,9 @@ def _events_belong_to_user(
     owned = set(
         session.execute(
             select(Event.id).where(
-                Event.id.in_(unique), Event.user_id == user_id
+                Event.id.in_(unique),
+                Event.user_id == user_id,
+                Event.deleted_at.is_(None),
             )
         ).scalars()
     )
@@ -124,9 +127,7 @@ def review_proposal(
     proposal = session.get(MemoryProposal, proposal_id)
     # A proposal owned by someone else is indistinguishable from a missing
     # one: the caller must not learn that another user's row exists.
-    if proposal is None or (
-        body.user_id is not None and proposal.user_id != body.user_id
-    ):
+    if proposal is None or proposal.user_id != body.user_id:
         raise HTTPException(status_code=404, detail="proposal not found")
 
     if proposal.status != "pending":
@@ -180,6 +181,7 @@ def review_proposal(
             content=content,
             source_event_ids=source_event_ids,
             approved_at=func.now(),
+            proposal_id=proposal_id,
         )
         session.add(memory)
         session.flush()  # assign the id; a failure here rolls the flip back

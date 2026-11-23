@@ -21,9 +21,8 @@ Contract requirements pinned by the brief:
    never returns another user's proposals; the review endpoint refuses a
    proposal owned by someone else with ``404``.
 
-V1 has no auth header. ``user_id`` is therefore supplied explicitly: as a
-required query parameter for the list endpoint, and optionally in the review
-body (when present it must match the proposal's owner).
+V1 has no auth header. ``user_id`` is therefore supplied explicitly and is
+**required on both endpoints**; a proposal owned by someone else is ``404``.
 
 The brief's sketch calls ``make_proposal("爱吃甜", status=...)``; here the
 helper also takes the owning user because ``user_id`` is mandatory.
@@ -301,6 +300,33 @@ def test_both_tables_have_created_at(alembic_runner):
         assert "created_at" in columns, table
 
 
+def test_status_check_rejects_unknown_values(alembic_runner, session):
+    """A bogus status would be a ghost row: invisible to lists, unreviewable."""
+    alembic_runner.upgrade("head")
+    user = _seed_user(session)
+
+    with pytest.raises(IntegrityError):
+        make_proposal(session, user, "幽灵行", status="bogus")
+    session.rollback()
+
+
+def test_status_check_constraint_definition(alembic_runner):
+    alembic_runner.upgrade("head")
+    from app.db import engine
+
+    with engine.connect() as conn:
+        definition = conn.execute(
+            text(
+                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                "WHERE conname = 'ck_memory_proposals_status'"
+            )
+        ).scalar_one()
+
+    assert "pending" in definition
+    assert "approved" in definition
+    assert "rejected" in definition
+
+
 def test_migration_round_trip(alembic_runner):
     """0005 upgrades, downgrades to 0004 and re-upgrades cleanly."""
     from app.db import engine
@@ -419,6 +445,32 @@ def test_workflow_drops_source_events_of_another_user(
 
     proposal = session.execute(select(MemoryProposal)).scalars().one()
     assert proposal.source_event_ids == [owned_event.id]
+
+
+def test_workflow_drops_soft_deleted_source_events(
+    alembic_runner, session, monkeypatch
+):
+    """A deleted event is not evidence: the memory must not outlive it."""
+    alembic_runner.upgrade("head")
+    owner, live_event = _seed_user_with_event(session, "owner")
+    deleted_event = _seed_event(session, owner, deleted=True)
+    feedback = _seed_feedback(session, live_event)
+    task = _make_task(session, feedback)
+    session.commit()
+
+    monkeypatch.setattr(
+        model_gateway,
+        "generate",
+        lambda system, user: _result(
+            {"memory": "用户周末喜欢爬山", "source_event_ids": [deleted_event.id]}
+        ),
+    )
+
+    orchestrator.run(session, task)
+    session.commit()
+
+    proposal = session.execute(select(MemoryProposal)).scalars().one()
+    assert proposal.source_event_ids == [live_event.id]
 
 
 def test_workflow_dedupes_an_identical_pending_proposal(
@@ -552,6 +604,7 @@ def test_approval_creates_memory_and_marks_proposal(client, seeded):
         memory = memories[0]
         assert memory.id == body["memory_id"]
         assert memory.user_id == seeded.user_id
+        assert memory.proposal_id == seeded.proposal_id
         assert memory.content == seeded.content
         assert memory.source_event_ids == [seeded.event_id]
         assert memory.approved_at is not None
@@ -569,6 +622,49 @@ def test_approving_twice_creates_one_memory_and_conflicts(client, seeded):
     from app.db import SessionLocal
 
     with SessionLocal() as session:
+        assert _memory_count(session) == 1
+
+
+def test_concurrent_approval_cas_rejects_the_stale_second_review(client, seeded):
+    """The CAS branch — not the status pre-check — blocks the losing reviewer.
+
+    A request session that already read the proposal as pending is kept open
+    while another reviewer approves and commits. The endpoint then passes the
+    pre-check on stale state and must lose the ``UPDATE ... WHERE status =
+    'pending'`` compare-and-swap: 409, and still exactly one memory. Without
+    this test the ``updated is None`` branch is never executed.
+    """
+    from fastapi.testclient import TestClient
+
+    from app.db import SessionLocal, get_session
+    from app.main import create_app
+
+    stale = SessionLocal()
+    try:
+        loaded = stale.get(MemoryProposal, seeded.proposal_id)
+        assert loaded.status == "pending"
+
+        # Another reviewer approves the row and commits.
+        first = _review(client, seeded.proposal_id, "approve", seeded.user_id)
+        assert first.status_code == 200
+
+        app = create_app()
+        app.dependency_overrides[get_session] = lambda: stale
+        with TestClient(app) as second_client:
+            response = second_client.post(
+                f"/api/memories/proposals/{seeded.proposal_id}/review",
+                json={"action": "approve", "user_id": seeded.user_id},
+            )
+        app.dependency_overrides.clear()
+    finally:
+        stale.rollback()
+        stale.close()
+
+    assert response.status_code == 409
+    assert "concurrently" in response.json()["detail"]
+
+    with SessionLocal() as session:
+        assert session.get(MemoryProposal, seeded.proposal_id).status == "approved"
         assert _memory_count(session) == 1
 
 
@@ -635,11 +731,19 @@ def test_review_other_users_proposal_is_404(client, two_users):
         assert _memory_count(session) == 0
 
 
-def test_review_without_user_id_is_allowed_for_the_owner(client, seeded):
-    """V1 single-user: the proposal's own user scopes the review."""
-    response = _review(client, seeded.proposal_id, "approve")
-    assert response.status_code == 200
-    assert response.json()["status"] == "approved"
+def test_review_requires_user_id(client, seeded):
+    """Like the list endpoint, review refuses to operate without a user scope."""
+    response = client.post(
+        f"/api/memories/proposals/{seeded.proposal_id}/review",
+        json={"action": "approve"},
+    )
+    assert response.status_code == 422
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.get(MemoryProposal, seeded.proposal_id).status == "pending"
+        assert _memory_count(session) == 0
 
 
 # --------------------------------------------------------------------------
@@ -683,6 +787,29 @@ def test_unknown_source_event_cannot_be_approved(client):
         owner_id, proposal_id = owner.id, proposal.id
 
     assert _review(client, proposal_id, "approve", owner_id).status_code == 422
+
+    with SessionLocal() as session:
+        assert session.get(MemoryProposal, proposal_id).status == "pending"
+        assert _memory_count(session) == 0
+
+
+def test_soft_deleted_source_event_cannot_be_approved(client):
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        owner, _live_event = _seed_user_with_event(session, "owner")
+        deleted_event = _seed_event(session, owner, deleted=True)
+        proposal = make_proposal(
+            session,
+            owner,
+            content="基于已删除事件",
+            source_event_ids=[deleted_event.id],
+        )
+        session.commit()
+        owner_id, proposal_id = owner.id, proposal.id
+
+    response = _review(client, proposal_id, "approve", owner_id)
+    assert response.status_code == 422
 
     with SessionLocal() as session:
         assert session.get(MemoryProposal, proposal_id).status == "pending"

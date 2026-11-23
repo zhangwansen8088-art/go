@@ -54,6 +54,12 @@ def upgrade() -> None:
         sa.Column(
             "reviewed_at", sa.TIMESTAMP(timezone=True), nullable=True
         ),
+        # A bogus status would be invisible to every list and unreviewable:
+        # refuse it at the database level, not only in application code.
+        sa.CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')",
+            name="ck_memory_proposals_status",
+        ),
     )
     # Only pending rows are deduplicated: a rejected proposal must not block
     # the same content from being proposed (and reviewed) again.
@@ -77,6 +83,12 @@ def upgrade() -> None:
             sa.BigInteger(),
             sa.ForeignKey("users.id"),
             nullable=False,
+        ),
+        sa.Column(
+            "proposal_id",
+            sa.BigInteger(),
+            sa.ForeignKey("memory_proposals.id"),
+            nullable=True,
         ),
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column(

@@ -17,6 +17,7 @@ from datetime import datetime
 from sqlalchemy import (
     ARRAY,
     BigInteger,
+    CheckConstraint,
     ForeignKey,
     Index,
     Text,
@@ -30,12 +31,17 @@ from app.models.base import Base
 #: Proposal statuses. ``approved`` and ``rejected`` are terminal.
 STATUSES: tuple[str, ...] = ("pending", "approved", "rejected")
 
+#: Built from :data:`STATUSES` so the ORM and the API cannot drift; the
+#: migration carries the same expression as a database-level CHECK.
+_STATUS_CHECK = "status IN (" + ", ".join(f"'{s}'" for s in STATUSES) + ")"
+
 
 class MemoryProposal(Base):
     """One candidate memory awaiting human review."""
 
     __tablename__ = "memory_proposals"
     __table_args__ = (
+        CheckConstraint(_STATUS_CHECK, name="ck_memory_proposals_status"),
         # The partial predicate is the contract: only pending rows dedupe.
         Index(
             "uq_memory_pending",
