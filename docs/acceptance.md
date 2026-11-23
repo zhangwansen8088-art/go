@@ -84,7 +84,7 @@
 1. **#10 的修复是真实的**，`used_memory_ids` 现在是真实审计（只记实际发送的 id），不是恒 `[]`。（对应提交 `c4f4995`）
 2. **`MEM_LLM_TIMEOUT` 现已实现**（提交 `1b88d95`）：`app/model_gateway.py` 新增 `TIMEOUT_ENV = "MEM_LLM_TIMEOUT"` 与 `_resolve_timeout()`（显式参数 → 环境变量 → 默认 120s）。旧版记录里“未实现”的问题已消失。
 3. **`DELETE /api/events/{id}` 现已实现**（提交 `4b71ba5`，`app/api/events.py:330` 软删除，返回 204）。旧版记录里 §8 接口缺失的问题已消失。
-4. **#9 靠直接写 `data_sources.revoked_at` 模拟撤销，不是调 API**：V1 没有“撤销来源”的 HTTP 路由，测试因此直接改数据库列来表达撤销，随后断言导入返回 403。读者不应把这一步误认为已验证某个撤销接口——被真正测到的是“撤销后导入返回 403”，撤销动作本身不是 API 测出来的。
+4. **#9 现已走真实接口**：`POST /api/data-sources/{id}/revoke`（`app/api/data_sources.py`）把 `revoked_at` 置为服务端时间，重复调用返回首次时间且不改变它。测试先调该接口再导入，断言导入返回 403；旧版「直接写数据库列」的做法已被替换。
 
 ## 第 5 步：真实模型运行（本地 Ollama）
 

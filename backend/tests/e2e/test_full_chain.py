@@ -725,12 +725,13 @@ def test_criterion_08_feedback_proposes_but_never_writes_a_memory(client):
 def test_criterion_09_revoked_source_returns_403(client):
     user_id, source_id = _seed_user_source("crit09")
 
-    # V1 has no revoke route yet (design §8 does not list one); revocation is
-    # a direct state change on the source row, exactly what the column means.
-    with _session() as session:
-        source = session.get(DataSource, source_id)
-        source.revoked_at = datetime.now(timezone.utc)
-        session.commit()
+    # Revoked through the API, so the criterion covers the route as well as
+    # the import-side check.
+    revoked = client.post(
+        f"/api/data-sources/{source_id}/revoke", json={"user_id": user_id}
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["revoked_at"]
 
     response = _post_import(client, "[2024-01-01 10:00] 张三: 你好\n", source_id)
     assert response.status_code == 403

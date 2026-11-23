@@ -182,6 +182,71 @@ def test_create_data_source_for_existing_user(client):
         assert row.created_at is not None
 
 
+def _make_user_and_source(client) -> tuple[dict, dict]:
+    user = client.post("/api/users", json={"email": _email()}).json()
+    source = client.post(
+        "/api/data-sources",
+        json={"user_id": user["id"], "kind": "wechat_export", "label": "导出"},
+    ).json()
+    return user, source
+
+
+def _import(client, source_id: int):
+    return client.post(
+        "/api/events/import",
+        files={"file": ("x.txt", b"anything", "text/plain")},
+        data={"source_id": str(source_id)},
+    )
+
+
+def test_revoke_source_blocks_further_imports(client):
+    """Criterion 9 through the API: revoke, then import is refused."""
+    user, source = _make_user_and_source(client)
+    assert _import(client, source["id"]).status_code != 403
+
+    response = client.post(
+        f"/api/data-sources/{source['id']}/revoke", json={"user_id": user["id"]}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == source["id"]
+    assert body["revoked_at"]
+    assert _import(client, source["id"]).status_code == 403
+
+
+def test_revoke_is_idempotent(client):
+    user, source = _make_user_and_source(client)
+    first = client.post(
+        f"/api/data-sources/{source['id']}/revoke", json={"user_id": user["id"]}
+    ).json()
+    second = client.post(
+        f"/api/data-sources/{source['id']}/revoke", json={"user_id": user["id"]}
+    )
+    assert second.status_code == 200
+    assert second.json()["revoked_at"] == first["revoked_at"]
+
+
+def test_revoke_of_a_foreign_source_is_404_and_revokes_nothing(client):
+    owner, source = _make_user_and_source(client)
+    other = client.post("/api/users", json={"email": _email()}).json()
+
+    response = client.post(
+        f"/api/data-sources/{source['id']}/revoke", json={"user_id": other["id"]}
+    )
+
+    assert response.status_code == 404
+    assert _import(client, source["id"]).status_code != 403
+
+
+def test_revoke_unknown_source_is_404(client):
+    user = client.post("/api/users", json={"email": _email()}).json()
+    response = client.post(
+        "/api/data-sources/999999/revoke", json={"user_id": user["id"]}
+    )
+    assert response.status_code == 404
+
+
 def test_data_source_unknown_user_is_404(client):
     response = client.post(
         "/api/data-sources",

@@ -14,6 +14,8 @@ that does not exist.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
@@ -30,6 +32,10 @@ class CreateDataSourceRequest(BaseModel):
     user_id: int
     kind: str
     label: str
+
+
+class RevokeDataSourceRequest(BaseModel):
+    user_id: int
 
 
 def _user_exists(session: Session, user_id: int) -> bool:
@@ -65,3 +71,31 @@ def create_data_source(
 
     session.commit()
     return {"id": source.id, "kind": source.kind, "label": source.label}
+
+
+@router.post("/data-sources/{source_id}/revoke")
+def revoke_data_source(
+    source_id: int,
+    body: RevokeDataSourceRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Revoke one source; further imports from it are refused (403).
+
+    Revocation is a timestamp, not a delete: events already imported stay, and
+    ``revoked_at`` non-null is what the import path checks (design §8,
+    criterion 9).
+
+    Idempotent — revoking twice returns the timestamp set the first time, so a
+    retried request cannot move the revocation date. A source owned by another
+    user, or no source at all, is a ``404``: the caller must not be able to
+    tell "someone else's source" from "no such source".
+    """
+    source = session.get(DataSource, source_id)
+    if source is None or source.user_id != body.user_id:
+        raise HTTPException(status_code=404, detail="source not found")
+
+    if source.revoked_at is None:
+        source.revoked_at = datetime.now(timezone.utc)
+        session.commit()
+
+    return {"id": source.id, "revoked_at": source.revoked_at.isoformat()}
