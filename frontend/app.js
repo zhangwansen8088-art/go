@@ -14,6 +14,7 @@
   const POLL_MS = 2000;
   const CANDIDATE_WAIT_MS = 90 * 1000; // stop waiting for candidates after 90s
   const PERSONA_WAIT_MS = 10 * 60 * 1000; // stop polling a distillation after 10min
+  const EVENT_POLL_MAX_MS = 15 * 60 * 1000; // stop watching a stuck event after 15min
 
   // Same-origin by default (the backend serves frontend/). A dev server on
   // another port can point at the API with ?api=http://host:port.
@@ -44,6 +45,7 @@
     view: "events",
     detailEventId: null,
     timers: { events: null, detail: null, persona: null },
+    pollStarted: { events: null, detail: null, persona: null }, // cap long polls
     busy: { events: false, detail: false, persona: false },
     candidateToken: 0, // bumping this cancels an in-flight candidate poll
     personaWait: null, // { started, taskId, versionId, fingerprint }
@@ -177,6 +179,9 @@
     stopTimer("detail", "detail-poll");
     stopTimer("persona", "persona-poll");
     state.candidateToken += 1;
+    state.pollStarted.events = null;
+    state.pollStarted.detail = null;
+    state.pollStarted.persona = null;
   }
 
   /* ---------- HTTP ---------- */
@@ -389,7 +394,10 @@
     if (!listEl) return;
 
     state.busy.events = true;
-    if (!silent) setMsg("events-msg", "", "info");
+    if (!silent) {
+      setMsg("events-msg", "", "info");
+      state.pollStarted.events = Date.now();
+    }
     try {
       const events = await api(
         "/api/events?user_id=" + encodeURIComponent(state.userId)
@@ -397,12 +405,25 @@
       if (!$("#event-list")) return; // navigated away mid-request
       renderEvents(events);
       const active = events.some((e) => ACTIVE_EVENT_STATUSES.has(e.status));
-      if (active) {
-        startTimer("events", function () {
-          loadEvents({ silent: true });
-        }, POLL_MS, "events-poll");
-      } else {
+      if (!active) {
+        state.pollStarted.events = null;
         stopTimer("events", "events-poll");
+      } else {
+        if (!state.pollStarted.events) state.pollStarted.events = Date.now();
+        if (Date.now() - state.pollStarted.events > EVENT_POLL_MAX_MS) {
+          // A dead worker would otherwise leave this list refreshing forever.
+          state.pollStarted.events = null;
+          stopTimer("events", "events-poll");
+          setMsg(
+            "events-msg",
+            "事件已连续分析超过 15 分钟，页面停止自动刷新。可能是 worker 未运行或模型调用一直卡住；请检查后点“刷新”。",
+            "error"
+          );
+        } else {
+          startTimer("events", function () {
+            loadEvents({ silent: true });
+          }, POLL_MS, "events-poll");
+        }
       }
     } catch (err) {
       // A failed list load must stop the poll, not hammer a broken backend.
@@ -524,7 +545,10 @@
     if (id == null) return;
 
     state.busy.detail = true;
-    if (!silent) setMsg("detail-msg", "", "info");
+    if (!silent) {
+      setMsg("detail-msg", "", "info");
+      state.pollStarted.detail = Date.now();
+    }
     try {
       const event = await api(
         "/api/events/" +
@@ -534,12 +558,24 @@
       );
       if (state.detailEventId !== id) return;
       applyDetail(event);
-      if (ACTIVE_EVENT_STATUSES.has(event.status)) {
-        startTimer("detail", function () {
-          loadDetail({ silent: true });
-        }, POLL_MS, "detail-poll");
-      } else {
+      if (!ACTIVE_EVENT_STATUSES.has(event.status)) {
+        state.pollStarted.detail = null;
         stopTimer("detail", "detail-poll");
+      } else {
+        if (!state.pollStarted.detail) state.pollStarted.detail = Date.now();
+        if (Date.now() - state.pollStarted.detail > EVENT_POLL_MAX_MS) {
+          state.pollStarted.detail = null;
+          stopTimer("detail", "detail-poll");
+          setMsg(
+            "detail-msg",
+            "这条事件已连续分析超过 15 分钟，页面停止自动刷新。可能是 worker 未运行或模型调用一直卡住；请检查后返回列表刷新。",
+            "error"
+          );
+        } else {
+          startTimer("detail", function () {
+            loadDetail({ silent: true });
+          }, POLL_MS, "detail-poll");
+        }
       }
     } catch (err) {
       stopTimer("detail", "detail-poll");
@@ -850,6 +886,12 @@
         }
         const seconds = Math.round((Date.now() - started) / 1000);
         if (Date.now() - started >= CANDIDATE_WAIT_MS) {
+          const wait = $("#gen-wait");
+          if (wait) {
+            // Retire the spinner: the wait is over, do not imply activity.
+            wait.className = "hint warn";
+            wait.textContent = "已停止等待：超过 90 秒仍没有候选。";
+          }
           setMsg(
             "candidates-msg",
             "等待 " +
@@ -875,6 +917,11 @@
         setTimeout(tick, POLL_MS);
       } catch (err) {
         if (token !== state.candidateToken) return;
+        const wait = $("#gen-wait");
+        if (wait) {
+          wait.className = "hint bad";
+          wait.textContent = "查询候选失败，已停止等待。";
+        }
         setMsg("candidates-msg", "查询候选失败：" + err.message, "error");
         const button = $("#generate-btn");
         if (button) button.disabled = false;
@@ -950,7 +997,10 @@
     if (!requireUserId()) return;
     if (state.busy.persona) return;
     state.busy.persona = true;
-    if (!silent) setMsg("persona-msg", "", "info");
+    if (!silent) {
+      setMsg("persona-msg", "", "info");
+      state.pollStarted.persona = Date.now();
+    }
     try {
       const versions = await api(
         "/api/persona/versions?user_id=" + encodeURIComponent(state.userId)
@@ -988,6 +1038,7 @@
         }
       } else if (!ours && Date.now() - wait.started > PERSONA_WAIT_MS) {
         state.personaWait = null;
+        state.pollStarted.persona = null;
         stopTimer("persona", "persona-poll");
         setMsg(
           "persona-msg",
@@ -998,13 +1049,28 @@
       }
     }
 
-    if (state.personaWait || building) {
-      startTimer("persona", function () {
-        loadPersona({ silent: true });
-      }, POLL_MS, "persona-poll");
-    } else {
+    if (!state.personaWait && !building) {
+      state.pollStarted.persona = null;
       stopTimer("persona", "persona-poll");
+      return;
     }
+    if (!state.pollStarted.persona) state.pollStarted.persona = Date.now();
+    if (Date.now() - state.pollStarted.persona > PERSONA_WAIT_MS) {
+      // A version stuck in `building` (or a task that never creates one) must
+      // not keep the page polling forever.
+      state.pollStarted.persona = null;
+      state.personaWait = null;
+      stopTimer("persona", "persona-poll");
+      setMsg(
+        "persona-msg",
+        "自动刷新已持续 10 分钟，页面停止轮询。版本可能仍在构建或等待供应商限流；请稍后点“刷新”继续查看。",
+        "error"
+      );
+      return;
+    }
+    startTimer("persona", function () {
+      loadPersona({ silent: true });
+    }, POLL_MS, "persona-poll");
   }
 
   function coverageLabel(coverage) {
