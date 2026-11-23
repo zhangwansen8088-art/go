@@ -315,5 +315,17 @@
       "never_do_again": "在 main 上做提交时，不要试图用一条命令里先 checkout -b 再 commit 绕开钩子——钩子按当前分支判定，必须先单独切分支再提交。",
       "reusable": "时间序列的简易柱状图用 CSS grid 的 repeat(N,1fr) 而不是 flex 均分：柱子与日期刻度共用同一列轨道，刻度不会漂；同时把月份边界按 UTC 计算，和历史接口的按天分桶保持一致，否则月末晚上的调用会串月。"
     }
+  },
+  {
+    "timestamp": "2026-11-23T10:17:47.190581+00:00",
+    "task_description": "改蒸馏提示词的维度定义并加跨维度去重：一条结论只保留在 personality › procedure › interaction › memory 中最高的一维；更高维可把已存的低维副本提升并删除",
+    "detours_and_failures": [
+      "第一次给 dedupe 传 prior 时，把「本轮的 existing」传了进去（它在循环里已被本轮结论填满），结果本轮所有结论都被判成「已存在」而全部丢弃，四个维度都变 0；靠 pipeline 单测当场发现，拆出 stored_by_dimension 单独记录改动前的存量。",
+      "同一天第三次踩「old_string 以换行结尾把下一行并进签名」的坑（merge.py 的 evidence_coverage、persist.py 的 save_conflicts、test_pipeline.py 的用例签名），三处都是 py_compile/pytest 立刻报错才发现。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "Edit 的 old_string 绝不能以换行结尾去匹配一个函数签名——它会把下一行并进同一行。要匹配签名就匹配完整两行（签名 + 第一行函数体），或匹配签名里不含换行的唯一片段。改完立刻 python -m py_compile 或跑该文件测试。",
+      "reusable": "凡是「先收集再统一处理」的重构，都要把「本轮新产出的集合」和「改动前已存在的快照」分成两个变量；一旦复用同一个 dict，本轮结果会被当成历史，逻辑全变空。真实模型复跑对比：同一段材料的蒸馏结论从 10 条降到 6 条，跨维度重复消失，personality 从复述原句变成真正的概括判断。"
+    }
   }
 ]
