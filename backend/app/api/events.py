@@ -1,21 +1,24 @@
-"""Event import API.
+"""Event import and read API.
 
 V1 is single-user: a request names the ``data_source`` it imports into and
 the owning ``user_id`` is taken from that row, so every event written is
 still scoped to a user and every lookup is by ``source_id`` (never by a
-bare event id).
+bare event id). The read endpoints take ``user_id`` explicitly and filter on
+it, because there is no auth header in V1 (design §8, convention 2).
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.imports.text_export import ParsedEvent, decode_text, parse_text
 from app.models.event import Event
+from app.models.event_analysis import EventAnalysis
+from app.models.reply_candidate import ReplyCandidate
 from app.models.source import DataSource
 from app.tasks import idempotency
 from app.tasks.create import create_task
@@ -154,3 +157,169 @@ def import_events(
             session.commit()
 
     return {"imported": imported, "skipped": len(parsed) - imported}
+
+
+#: Preview length for the list view; the detail view returns full content.
+_PREVIEW_CHARS = 160
+
+
+def _latest_analyses(
+    session: Session, event_ids: list[int]
+) -> dict[int, EventAnalysis]:
+    """The newest analysis row per event.
+
+    Ordered newest-first and folded in Python: at most one row per pipeline
+    version exists per event, so the per-call result is tiny and this avoids
+    a ``DISTINCT ON`` that SQLAlchemy deprecates.
+    """
+    if not event_ids:
+        return {}
+    rows = session.execute(
+        select(EventAnalysis)
+        .where(EventAnalysis.event_id.in_(event_ids))
+        .order_by(EventAnalysis.id.desc())
+    ).scalars()
+    latest: dict[int, EventAnalysis] = {}
+    for row in rows:
+        latest.setdefault(row.event_id, row)
+    return latest
+
+
+def _candidate_counts(
+    session: Session, event_ids: list[int]
+) -> dict[int, int]:
+    """How many candidate replies each event has."""
+    if not event_ids:
+        return {}
+    rows = session.execute(
+        select(ReplyCandidate.event_id, func.count())
+        .where(ReplyCandidate.event_id.in_(event_ids))
+        .group_by(ReplyCandidate.event_id)
+    ).all()
+    return {event_id: int(count) for event_id, count in rows}
+
+
+def _serialize_analysis(
+    analysis: EventAnalysis | None,
+) -> dict[str, object] | None:
+    if analysis is None:
+        return None
+    return {
+        "summary": analysis.summary,
+        "intent": analysis.intent,
+        "provider": analysis.provider,
+        "model": analysis.model,
+        "input_tokens": analysis.input_tokens,
+        "output_tokens": analysis.output_tokens,
+        "pipeline_version": analysis.pipeline_version,
+        "created_at": analysis.created_at,
+    }
+
+
+@router.get("")
+def list_events(
+    user_id: int,
+    status: str | None = None,
+    limit: int = Query(200, ge=1, le=1000),
+    session: Session = Depends(get_session),
+) -> list[dict[str, object]]:
+    """This user's live events, newest first.
+
+    ``user_id`` is required and every row is filtered on it: there is no auth
+    header in V1, so a bare event listing must not exist (design §8,
+    convention 2). Soft-deleted events are excluded, matching the detail
+    endpoint and the reply routes.
+    """
+    stmt = select(Event).where(
+        Event.user_id == user_id, Event.deleted_at.is_(None)
+    )
+    if status is not None:
+        stmt = stmt.where(Event.status == status)
+    stmt = stmt.order_by(Event.happened_at.desc(), Event.id.desc()).limit(limit)
+    events = session.execute(stmt).scalars().all()
+
+    ids = [event.id for event in events]
+    analyses = _latest_analyses(session, ids)
+    counts = _candidate_counts(session, ids)
+
+    result: list[dict[str, object]] = []
+    for event in events:
+        analysis = analyses.get(event.id)
+        count = counts.get(event.id, 0)
+        content = event.content
+        preview = (
+            content
+            if len(content) <= _PREVIEW_CHARS
+            else content[:_PREVIEW_CHARS] + "…"
+        )
+        result.append(
+            {
+                "id": event.id,
+                "source_id": event.source_id,
+                "happened_at": event.happened_at,
+                "sender": event.sender,
+                "content_preview": preview,
+                "status": event.status,
+                # The event status *is* the analysis state
+                # (received/analyzing/ready/analysis_failed); both keys are
+                # returned so a client can name it either way (design §8).
+                "analysis_status": event.status,
+                "analysis_summary": (
+                    None if analysis is None else analysis.summary
+                ),
+                "candidate_count": count,
+                "has_candidates": count > 0,
+                "created_at": event.created_at,
+            }
+        )
+    return result
+
+
+def _load_live_event_for_user(
+    session: Session, event_id: int, user_id: int
+) -> Event:
+    """An event by id, owned by ``user_id`` and not soft-deleted (404 else)."""
+    event = session.execute(
+        select(Event).where(
+            Event.id == event_id,
+            Event.user_id == user_id,
+            Event.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if event is None:
+        # A missing event and another user's event look identical on purpose.
+        raise HTTPException(status_code=404, detail="event not found")
+    return event
+
+
+@router.get("/{event_id}")
+def get_event(
+    event_id: int,
+    user_id: int,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """One event: the raw message, its analysis and whether replies exist.
+
+    ``analysis_status`` and ``has_candidates`` let the page explain why no
+    reply has been generated yet instead of looking stuck (design §8,
+    convention 3).
+    """
+    event = _load_live_event_for_user(session, event_id, user_id)
+    analysis = _latest_analyses(session, [event.id]).get(event.id)
+    count = _candidate_counts(session, [event.id]).get(event.id, 0)
+    return {
+        "id": event.id,
+        "user_id": event.user_id,
+        "source_id": event.source_id,
+        "external_id": event.external_id,
+        "happened_at": event.happened_at,
+        "sender": event.sender,
+        "content": event.content,
+        "status": event.status,
+        "analysis_status": event.status,
+        "created_at": event.created_at,
+        "has_analysis": analysis is not None,
+        "analysis": _serialize_analysis(analysis),
+        "candidate_count": count,
+        "has_candidates": count > 0,
+    }
