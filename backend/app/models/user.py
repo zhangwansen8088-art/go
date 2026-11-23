@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Text, TIMESTAMP, text
+from sqlalchemy import BigInteger, ForeignKey, Text, TIMESTAMP, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -11,6 +11,10 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     email: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    #: The persona snapshot the user chose to put in force; NULL means none.
+    active_persona_version_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("persona_versions.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=text("now()")
     )

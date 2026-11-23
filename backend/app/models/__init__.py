@@ -5,6 +5,12 @@ from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
 from app.models.memory import Memory
 from app.models.memory_proposal import MemoryProposal
+from app.models.persona import (
+    PersonaClaim,
+    PersonaClaimEvidence,
+    PersonaConflict,
+    PersonaVersion,
+)
 from app.models.reply_candidate import ReplyCandidate
 from app.models.reply_feedback import ReplyFeedback
 from app.models.source import DataSource
@@ -19,6 +25,10 @@ __all__ = [
     "Memory",
     "MemoryProposal",
     "Outbox",
+    "PersonaClaim",
+    "PersonaClaimEvidence",
+    "PersonaConflict",
+    "PersonaVersion",
     "ReplyCandidate",
     "ReplyFeedback",
     "Task",

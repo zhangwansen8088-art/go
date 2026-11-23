@@ -5,6 +5,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.events import router as events_router
 from app.api.feedback import router as feedback_router
 from app.api.memories import router as memories_router
+from app.api.persona import router as persona_router
 from app.api.replies import router as replies_router
 from app.db import SessionLocal
 
@@ -15,6 +16,7 @@ def create_app() -> FastAPI:
     app.include_router(replies_router)
     app.include_router(feedback_router)
     app.include_router(memories_router)
+    app.include_router(persona_router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

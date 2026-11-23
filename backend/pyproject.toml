@@ -11,7 +11,14 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.6",
     "python-multipart>=0.0.18",
+    # Persona distillation reuses the mem-persona algorithm layer (extract /
+    # validate / merge). It is a sibling checkout, installed as an editable
+    # path dependency so both projects can evolve independently.
+    "mem-persona",
 ]
+
+[tool.uv.sources]
+mem-persona = { path = "../../记忆与人格蒸馏", editable = true }
 
 [dependency-groups]
 dev = [

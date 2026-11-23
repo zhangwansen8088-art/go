@@ -28,7 +28,12 @@ from sqlalchemy.orm import Session
 
 from app.model_gateway import PermanentTaskError
 from app.models.task import Task
-from app.super_agent.workflows import analyze_event, generate_reply, propose_memory
+from app.super_agent.workflows import (
+    analyze_event,
+    distill_persona,
+    generate_reply,
+    propose_memory,
+)
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,7 @@ WORKFLOWS: dict[str, ModuleType] = {
     "event_analysis": analyze_event,
     "reply_generation": generate_reply,
     "memory_proposal": propose_memory,
+    "persona_distillation": distill_persona,
 }
 
 
