@@ -23,6 +23,7 @@ WhatsApp's 24-hour window) so the caller can show a real error.
 
 from __future__ import annotations
 
+import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/gateways", tags=["gateways"])
 
-_PLATFORMS = ("whatsapp", "facebook")
+_PLATFORMS = ("whatsapp", "facebook", "telegram")
 
 #: Marks media messages so a reader can tell them from typed text.
 _IMAGE_PREFIX = "[图片] "
@@ -66,32 +67,51 @@ def _platform(platform: str) -> dict[str, object]:
     settings = _settings()
     if platform == "whatsapp":
         conf = {
+            "kind": "meta",
             "app_secret": settings.whatsapp_app_secret,
             "verify_token": settings.whatsapp_verify_token,
             "user_id": settings.whatsapp_user_id,
             "source_id": settings.whatsapp_source_id,
         }
-    else:
+        ready = bool(conf["app_secret"] and conf["verify_token"])
+    elif platform == "facebook":
         conf = {
+            "kind": "meta",
             "app_secret": settings.facebook_app_secret,
             "verify_token": settings.facebook_verify_token,
             "user_id": settings.facebook_user_id,
             "source_id": settings.facebook_source_id,
         }
-    if not conf["app_secret"] or not conf["verify_token"]:
+        ready = bool(conf["app_secret"] and conf["verify_token"])
+    else:  # telegram
+        conf = {
+            "kind": "telegram",
+            "app_secret": None,
+            "verify_token": settings.telegram_secret_token,
+            "user_id": settings.telegram_user_id,
+            "source_id": settings.telegram_source_id,
+        }
+        ready = bool(settings.telegram_bot_token and settings.telegram_secret_token)
+    if not ready:
         raise HTTPException(status_code=404, detail="gateway not configured")
     return conf
 
 
-def _download_media(message: meta.InboundMessage) -> bytes | None:
+def _download_media(platform: str, message: meta.InboundMessage) -> bytes | None:
     if message.media_id:
+        if platform == "telegram":
+            from app.gateways import telegram
+
+            return telegram.fetch_file(message.media_id)
         return meta.fetch_whatsapp_media(message.media_id)
     if message.media_url:
         return meta.fetch_media_url(message.media_url)
     return None
 
 
-def _transcribe_media(message: meta.InboundMessage) -> tuple[str, str] | None:
+def _transcribe_media(
+    platform: str, message: meta.InboundMessage
+) -> tuple[str, str] | None:
     """``(prefix, text)`` for one media message, ``None`` when it must be skipped.
 
     Images need an OCR sidecar, voice notes need an ASR sidecar; without the
@@ -103,13 +123,13 @@ def _transcribe_media(message: meta.InboundMessage) -> tuple[str, str] | None:
     if message.kind == "image":
         if not ocr.is_enabled():
             return None
-        image = _download_media(message)
+        image = _download_media(platform, message)
         text = ocr.recognize(image) if image else None
         return (_IMAGE_PREFIX, text) if text else None
     if message.kind == "audio":
         if not asr.is_enabled():
             return None
-        audio = _download_media(message)
+        audio = _download_media(platform, message)
         text = asr.transcribe(audio) if audio else None
         return (_AUDIO_PREFIX, text) if text else None
     return None
@@ -125,6 +145,10 @@ def verify_webhook(
 ) -> str:
     """Meta's subscription handshake: echo the challenge, or 403."""
     conf = _platform(platform)
+    if conf["kind"] != "meta":
+        # Telegram registers its webhook with setWebhook; there is no GET
+        # handshake to answer.
+        raise HTTPException(status_code=404, detail="no handshake for this gateway")
     # Meta sends the parameters as hub.mode / hub.verify_token / hub.challenge;
     # FastAPI maps the dots away, so read them from the raw query string.
     params = request.query_params
@@ -145,11 +169,26 @@ async def receive_webhook(
     """Accept a delivery: verify the signature, store new messages, queue them."""
     conf = _platform(platform)
     raw = await request.body()
-    signature = request.headers.get("x-hub-signature-256")
-    if not meta.verify_signature(raw, signature, str(conf["app_secret"])):
-        raise HTTPException(status_code=403, detail="invalid signature")
+    if conf["kind"] == "telegram":
+        from app.gateways import telegram
 
-    messages = meta.parse_payload(platform, raw)
+        if not telegram.verify_secret(
+            request.headers.get("x-telegram-bot-api-secret-token"),
+            str(conf["verify_token"] or ""),
+        ):
+            raise HTTPException(status_code=403, detail="invalid secret")
+        try:
+            payload = json.loads(raw)
+        except (ValueError, TypeError):
+            payload = None
+        messages = (
+            telegram.parse_update(payload) if isinstance(payload, dict) else []
+        )
+    else:
+        signature = request.headers.get("x-hub-signature-256")
+        if not meta.verify_signature(raw, signature, str(conf["app_secret"])):
+            raise HTTPException(status_code=403, detail="invalid signature")
+        messages = meta.parse_payload(platform, raw)
     if not messages:
         # Meta expects 200 for anything it sent and we chose to ignore.
         return {"received": 0, "imported": 0}
@@ -165,7 +204,7 @@ async def receive_webhook(
     for message in messages:
         text = message.text
         if message.kind in ("image", "audio"):
-            transcribed = _transcribe_media(message)
+            transcribed = _transcribe_media(platform, message)
             if not transcribed:
                 logger.info(
                     "gateway %s: %s message skipped (no sidecar, download or text)",
@@ -228,6 +267,10 @@ def send_message(platform: str, body: SendRequest) -> dict[str, object]:
     try:
         if platform == "whatsapp":
             result = meta.send_whatsapp(to, text)
+        elif platform == "telegram":
+            from app.gateways import telegram
+
+            result = telegram.send_text(to, text)
         else:
             result = meta.send_messenger(to, text)
     except RuntimeError as exc:

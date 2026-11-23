@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     facebook_page_access_token: str | None = None
     facebook_user_id: int | None = None
     facebook_source_id: int | None = None
+    #: Telegram Bot API. ``telegram_secret_token`` is what Telegram echoes in
+    #: X-Telegram-Bot-Api-Secret-Token; it is the webhook's only authentication.
+    telegram_bot_token: str | None = None
+    telegram_secret_token: str | None = None
+    telegram_user_id: int | None = None
+    telegram_source_id: int | None = None
     #: Optional OCR sidecar (see app/ocr.py): base URL of a local service that
     #: answers POST /ocr with {"text": ...}. Empty disables image messages.
     ocr_base_url: str | None = None

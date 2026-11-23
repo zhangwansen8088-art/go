@@ -1,8 +1,10 @@
-# 接入 WhatsApp / Facebook Messenger
+# 接入 WhatsApp / Facebook Messenger / Telegram
 
-两个平台都属 Meta，用的是一套东西：同一个 App、同样的 webhook 规则，只是
-payload 结构和发送接口不同。系统里对应 `/api/gateways/whatsapp/*` 与
-`/api/gateways/facebook/*` 两组接口。
+WhatsApp 与 Messenger 属 Meta，用的是一套东西：同一个 App、同样的 webhook
+规则，只是 payload 结构和发送接口不同。Telegram 是独立的 Bot API，而且**支持
+长轮询**——不需要公网地址，本机就能跑。
+
+对应接口：`/api/gateways/{whatsapp|facebook|telegram}/*`。
 
 ## 前提
 
@@ -60,6 +62,31 @@ curl -X POST https://你的域名/api/gateways/whatsapp/send \
 - 平台拒绝时返回 **502**，detail 里是 Graph API 的错误
 - **WhatsApp 有 24 小时会话窗口**：距对方最后一条消息超过 24 小时，自由文本会被
   拒绝（错误码 131047），需要对方先回一句或改用已审核模板。Messenger 无此限制
+
+## Telegram
+
+两条路二选一：长轮询（本机可用，不需要公网）或 webhook（服务器部署）。
+
+```bash
+# .env
+TELEGRAM_BOT_TOKEN=123456:ABC...
+TELEGRAM_SECRET_TOKEN=<自己定的随机串>
+TELEGRAM_USER_ID=1
+TELEGRAM_SOURCE_ID=1
+
+# 本机：长轮询
+export TELEGRAM_BOT_TOKEN=... TELEGRAM_SECRET_TOKEN=...
+./tools/telegram/poll.py
+
+# 服务器：注册 webhook
+curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
+  -d "url=https://你的域名/api/gateways/telegram/webhook" \
+  -d "secret_token=<同一个随机串>"
+```
+
+- Telegram 不签 body，鉴权靠 `X-Telegram-Bot-Api-Secret-Token` 头，不匹配直接 403
+- 轮询与 webhook 不能同时开（Telegram 只保留一种投递方式）
+- 细节见 [tools/telegram/README.md](../tools/telegram/README.md)
 
 ## 图片消息（可选，本地 OCR）
 

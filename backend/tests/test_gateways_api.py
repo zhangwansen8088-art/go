@@ -51,6 +51,10 @@ def _seed(client, monkeypatch):
             facebook_verify_token=None,
             facebook_user_id=None,
             facebook_source_id=None,
+            telegram_bot_token="bot-token",
+            telegram_secret_token="tg-secret",
+            telegram_user_id=user["id"],
+            telegram_source_id=source["id"],
         ),
     )
     return user, source
@@ -382,6 +386,65 @@ def test_voice_message_is_skipped_when_asr_is_off(client, monkeypatch):
     )
 
     assert response.json() == {"received": 1, "imported": 0}
+
+
+def _telegram_update(text: str = "明天见") -> bytes:
+    return json.dumps(
+        {
+            "update_id": 1,
+            "message": {
+                "message_id": 5,
+                "date": 1700000000,
+                "from": {"id": 42, "first_name": "小明"},
+                "chat": {"id": 42},
+                "text": text,
+            },
+        }
+    ).encode()
+
+
+def _tg_headers(secret: str = "tg-secret") -> dict[str, str]:
+    return {"X-Telegram-Bot-Api-Secret-Token": secret}
+
+
+def test_telegram_delivery_requires_the_secret(client, monkeypatch):
+    _seed(client, monkeypatch)
+    body = _telegram_update()
+
+    forged = client.post(
+        "/api/gateways/telegram/webhook", content=body, headers=_tg_headers("nope")
+    )
+    assert forged.status_code == 403
+
+    ok = client.post(
+        "/api/gateways/telegram/webhook", content=body, headers=_tg_headers()
+    )
+    assert ok.status_code == 200
+    assert ok.json() == {"received": 1, "imported": 1}
+
+
+def test_telegram_redelivery_imports_nothing_new(client, monkeypatch):
+    _seed(client, monkeypatch)
+    body = _telegram_update()
+
+    first = client.post(
+        "/api/gateways/telegram/webhook", content=body, headers=_tg_headers()
+    )
+    again = client.post(
+        "/api/gateways/telegram/webhook", content=body, headers=_tg_headers()
+    )
+
+    assert first.json()["imported"] == 1
+    assert again.json()["imported"] == 0
+
+
+def test_telegram_has_no_get_handshake(client, monkeypatch):
+    _seed(client, monkeypatch)
+    response = client.get(
+        "/api/gateways/telegram/webhook",
+        params={"hub.mode": "subscribe", "hub.verify_token": "tg-secret", "hub.challenge": "c"},
+    )
+    assert response.status_code == 404
 
 
 def test_send_returns_502_when_the_platform_refuses(client, monkeypatch):
