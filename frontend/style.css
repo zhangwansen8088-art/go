@@ -392,9 +392,88 @@ body {
   flex: 0 0 auto;
 }
 
-.usage-panel .panel-head .sub {
-  flex: 1 1 auto;
-  text-align: right;
+.usage-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.usage-month {
+  min-width: 96px;
+  text-align: center;
+  font-weight: 650;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn.small:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.usage-cap {
+  margin: 14px 0 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.usage-bars {
+  display: grid;
+  align-items: end;
+  gap: 2px;
+  height: 46px;
+}
+
+.usage-ticks {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-ticks span:last-child {
+  justify-self: end;
+}
+
+.usage-bar {
+  border-radius: 2px 2px 0 0;
+  background: #b9cdf5;
+  transition: background 0.12s ease;
+}
+
+.usage-bar.empty {
+  background: #e5e8ee;
+}
+
+.usage-bar:hover {
+  background: var(--accent);
+}
+
+.usage-types {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 6px 24px;
+  font-size: 13px;
+}
+
+.usage-types li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text);
+}
+
+.usage-type-num {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
 }
 
 .usage-body {

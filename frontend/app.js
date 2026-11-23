@@ -53,6 +53,7 @@
     lastRequestIds: new Map(), // eventId -> latest generation request_id
     expandedVersions: new Set(),
     versionDetailHtml: new Map(),
+    usageMonth: null, // { year, month } — UTC month shown in the usage panel
   };
 
   /* ---------- tiny helpers ---------- */
@@ -358,8 +359,12 @@
     const savedSource = readSaved(SOURCE_KEY);
     $("#app").innerHTML =
       '<section class="panel usage-panel">' +
-      '<div class="panel-head"><h2>本月用量</h2>' +
-      '<span class="sub" id="usage-note"></span>' +
+      '<div class="panel-head"><h2>用量</h2>' +
+      '<div class="usage-nav">' +
+      '<button id="usage-prev" class="btn small" type="button" title="上一个月" aria-label="上一个月">‹</button>' +
+      '<span id="usage-month" class="usage-month"></span>' +
+      '<button id="usage-next" class="btn small" type="button" title="下一个月" aria-label="下一个月">›</button>' +
+      "</div>" +
       '<button id="refresh-usage" class="btn small" type="button">刷新</button></div>' +
       '<div id="usage-body" class="usage-body"><span class="usage-loading">读取中…</span></div>' +
       "</section>" +
@@ -390,6 +395,12 @@
 
     $("#import-btn").addEventListener("click", importFile);
     $("#refresh-usage").addEventListener("click", loadUsage);
+    $("#usage-prev").addEventListener("click", function () {
+      shiftUsageMonth(-1);
+    });
+    $("#usage-next").addEventListener("click", function () {
+      shiftUsageMonth(1);
+    });
     $("#new-source").addEventListener("click", createDataSource);
     $("#refresh-events").addEventListener("click", function () {
       loadEvents();
@@ -403,13 +414,112 @@
 
   /* ---------- usage ---------- */
 
-  function _utcDate(d) {
+  // Months are UTC months: the API buckets calls by UTC day, so a local-time
+  // month boundary would file a late-evening call into the wrong month.
+  const USAGE_TYPE_LABEL = {
+    event_analysis: "事件分析",
+    reply_generation: "回复生成",
+    memory_proposal: "记忆提案",
+    persona_distillation: "人格蒸馏",
+  };
+
+  function _currentUsageMonth() {
+    const now = new Date();
+    return { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 };
+  }
+
+  function _usageMonth() {
+    if (!state.usageMonth) state.usageMonth = _currentUsageMonth();
+    return state.usageMonth;
+  }
+
+  function _isoDay(d) {
     return d.toISOString().slice(0, 10);
   }
 
   function _fmtTokens(n) {
-    const value = Number(n) || 0;
-    return value.toLocaleString("zh-CN");
+    return (Number(n) || 0).toLocaleString("zh-CN");
+  }
+
+  function _usageRange(month) {
+    const first = new Date(Date.UTC(month.year, month.month - 1, 1));
+    const last = new Date(Date.UTC(month.year, month.month, 0));
+    const now = _currentUsageMonth();
+    const isCurrent = month.year === now.year && month.month === now.month;
+    return { from: first, to: isCurrent ? new Date() : last, isCurrent };
+  }
+
+  function shiftUsageMonth(delta) {
+    const cur = _usageMonth();
+    const moved = new Date(Date.UTC(cur.year, cur.month - 1 + delta, 1));
+    const target = { year: moved.getUTCFullYear(), month: moved.getUTCMonth() + 1 };
+    const now = _currentUsageMonth();
+    // Never move past the current month: the future has no usage.
+    if (
+      target.year > now.year ||
+      (target.year === now.year && target.month > now.month)
+    ) {
+      return;
+    }
+    state.usageMonth = target;
+    loadUsage();
+  }
+
+  function _usageBars(byDay) {
+    const rows = byDay || [];
+    const max = rows.reduce((m, r) => Math.max(m, r.calls), 0);
+    if (!max) return "";
+    const cols = "grid-template-columns:repeat(" + rows.length + ",1fr)";
+    const bars = rows
+      .map((r) => {
+        const pct = r.calls ? Math.max(Math.round((r.calls / max) * 100), 10) : 2;
+        return (
+          '<span class="usage-bar' +
+          (r.calls ? "" : " empty") +
+          '" style="height:' +
+          pct +
+          '%" title="' +
+          esc(r.date.slice(5)) +
+          " · " +
+          r.calls +
+          ' 次"></span>'
+        );
+      })
+      .join("");
+    // Day ticks at the 1st, 10th, 20th and last day, aligned to their columns.
+    const tickDays = [1, 10, 20, rows.length].filter((d, i, all) => all.indexOf(d) === i);
+    const ticks = tickDays
+      .map((d) => '<span style="grid-column:' + d + '">' + d + "</span>")
+      .join("");
+    return (
+      '<p class="usage-cap">每日调用（最高 ' + max + " 次/天）</p>" +
+      '<div class="usage-bars" style="' + cols + '">' + bars + "</div>" +
+      '<div class="usage-ticks" style="' + cols + '">' + ticks + "</div>"
+    );
+  }
+
+  function _usageTypes(byType) {
+    const entries = Object.entries(byType || {});
+    if (!entries.length) return "";
+    return (
+      '<p class="usage-cap">按任务类型</p><ul class="usage-types">' +
+      entries
+        .sort((a, b) => b[1].calls - a[1].calls)
+        .map(
+          ([type, c]) =>
+            "<li><span>" +
+            esc(USAGE_TYPE_LABEL[type] || type) +
+            '</span><span class="usage-type-num">' +
+            _fmtTokens(c.calls) +
+            " 次 · 入 " +
+            _fmtTokens(c.input_tokens) +
+            " / 出 " +
+            _fmtTokens(c.output_tokens) +
+            "</span></li>"
+        )
+        .join("") +
+      "</ul>"
+    );
   }
 
   async function loadUsage() {
@@ -417,9 +527,15 @@
     const body = $("#usage-body");
     if (!body) return;
 
-    const now = new Date();
-    const from = _utcDate(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
-    const to = _utcDate(now);
+    const month = _usageMonth();
+    const { from, to, isCurrent } = _usageRange(month);
+
+    const label = $("#usage-month");
+    if (label) label.textContent = month.year + " 年 " + month.month + " 月";
+    const nextBtn = $("#usage-next");
+    if (nextBtn) nextBtn.disabled = isCurrent; // no usage in the future
+
+    body.innerHTML = '<span class="usage-loading">读取中…</span>';
 
     let data;
     try {
@@ -427,9 +543,9 @@
         "/api/usage?user_id=" +
           encodeURIComponent(state.userId) +
           "&from=" +
-          from +
+          _isoDay(from) +
           "&to=" +
-          to
+          _isoDay(to)
       );
     } catch (err) {
       body.innerHTML =
@@ -439,7 +555,11 @@
 
     if (!data.total_calls) {
       body.innerHTML =
-        '<span class="usage-empty">本月还没有模型调用。导入并分析事件后会在这里累计。</span>';
+        '<span class="usage-empty">' +
+        (isCurrent
+          ? "本月还没有模型调用。导入并分析事件后会在这里累计。"
+          : "这个月没有模型调用。") +
+        "</span>";
       return;
     }
 
@@ -458,10 +578,9 @@
           " 次记账失败、" +
           (data.uncounted_calls || 0) +
           " 次调用未归属，上面的数字偏低。这是本进程的计数，服务端日志里有明细。</p>"
-        : "");
-
-    const note = $("#usage-note");
-    if (note) note.textContent = from + " 至 " + to;
+        : "") +
+      _usageBars(data.by_day) +
+      _usageTypes(data.by_type);
   }
 
   async function createDataSource() {
