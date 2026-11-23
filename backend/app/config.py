@@ -28,6 +28,21 @@ class Settings(BaseSettings):
     embedding_base_url: str | None = None
     embedding_model: str | None = None
     embedding_api_key: str | None = None
+    #: Meta gateway credentials (WhatsApp Cloud API / Messenger). Each platform
+    #: needs an app secret for webhook signature checks, a verify token for the
+    #: GET handshake, an access token to send, and the user/source that inbound
+    #: messages belong to. Unset means that platform's webhook answers 404.
+    whatsapp_app_secret: str | None = None
+    whatsapp_verify_token: str | None = None
+    whatsapp_phone_number_id: str | None = None
+    whatsapp_access_token: str | None = None
+    whatsapp_user_id: int | None = None
+    whatsapp_source_id: int | None = None
+    facebook_app_secret: str | None = None
+    facebook_verify_token: str | None = None
+    facebook_page_access_token: str | None = None
+    facebook_user_id: int | None = None
+    facebook_source_id: int | None = None
     #: Comma-separated browser origins allowed to call the API cross-origin.
     #: Empty by default: the frontend is served same-origin, so CORS is off.
     #: V1 has no auth and ids are enumerable, so this must stay empty unless

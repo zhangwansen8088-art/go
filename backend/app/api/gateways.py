@@ -1,0 +1,180 @@
+"""Meta gateway webhooks: WhatsApp Cloud API and Messenger.
+
+Two endpoints per platform:
+
+* ``GET /api/gateways/{platform}/webhook`` — the subscription handshake Meta
+  performs once. Echoes ``hub.challenge`` when ``hub.verify_token`` matches.
+* ``POST /api/gateways/{platform}/webhook`` — message delivery. The body is
+  authenticated with ``X-Hub-Signature-256``; a payload that fails the check
+  is rejected with 403 before anything is parsed or written.
+
+Inbound messages land on the configured user/source (``*_USER_ID`` /
+``*_SOURCE_ID``) and are queued for analysis exactly like an imported file, so
+replies, memories and persona distillation work with no extra wiring.
+
+A delivery Meta retries must not duplicate events: ``external_id`` is derived
+from (time, sender, text) and the database enforces uniqueness per source,
+which makes every redelivery a no-op.
+
+``POST /api/gateways/{platform}/send`` sends a chosen reply back through the
+same platform. It answers 502 when the platform refuses (bad token, outside
+WhatsApp's 24-hour window) so the caller can show a real error.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.api.events import _existing_external_ids, _queue_event_analysis
+from app.db import get_session
+from app.gateways import meta
+from app.imports.text_export import external_id_for
+from app.models.event import Event
+from app.models.source import DataSource
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/gateways", tags=["gateways"])
+
+_PLATFORMS = ("whatsapp", "facebook")
+
+
+class SendRequest(BaseModel):
+    to: str
+    text: str
+
+
+def _settings():
+    from app.config import settings
+
+    return settings
+
+
+def _platform(platform: str) -> dict[str, object]:
+    """Config for one platform; 404 when it is not configured at all."""
+    if platform not in _PLATFORMS:
+        raise HTTPException(status_code=404, detail="unknown gateway")
+    settings = _settings()
+    if platform == "whatsapp":
+        conf = {
+            "app_secret": settings.whatsapp_app_secret,
+            "verify_token": settings.whatsapp_verify_token,
+            "user_id": settings.whatsapp_user_id,
+            "source_id": settings.whatsapp_source_id,
+        }
+    else:
+        conf = {
+            "app_secret": settings.facebook_app_secret,
+            "verify_token": settings.facebook_verify_token,
+            "user_id": settings.facebook_user_id,
+            "source_id": settings.facebook_source_id,
+        }
+    if not conf["app_secret"] or not conf["verify_token"]:
+        raise HTTPException(status_code=404, detail="gateway not configured")
+    return conf
+
+
+@router.get("/{platform}/webhook", response_class=PlainTextResponse)
+def verify_webhook(
+    platform: str,
+    request: Request,
+    hub_mode: str | None = None,
+    hub_verify_token: str | None = None,
+    hub_challenge: str | None = None,
+) -> str:
+    """Meta's subscription handshake: echo the challenge, or 403."""
+    conf = _platform(platform)
+    # Meta sends the parameters as hub.mode / hub.verify_token / hub.challenge;
+    # FastAPI maps the dots away, so read them from the raw query string.
+    params = request.query_params
+    mode = params.get("hub.mode") or hub_mode
+    token = params.get("hub.verify_token") or hub_verify_token
+    challenge = params.get("hub.challenge") or hub_challenge
+    if mode != "subscribe" or token != conf["verify_token"]:
+        raise HTTPException(status_code=403, detail="verification failed")
+    return challenge or ""
+
+
+@router.post("/{platform}/webhook")
+async def receive_webhook(
+    platform: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, int]:
+    """Accept a delivery: verify the signature, store new messages, queue them."""
+    conf = _platform(platform)
+    raw = await request.body()
+    signature = request.headers.get("x-hub-signature-256")
+    if not meta.verify_signature(raw, signature, str(conf["app_secret"])):
+        raise HTTPException(status_code=403, detail="invalid signature")
+
+    messages = meta.parse_payload(platform, raw)
+    if not messages:
+        # Meta expects 200 for anything it sent and we chose to ignore.
+        return {"received": 0, "imported": 0}
+
+    source_id = conf["source_id"]
+    source = session.get(DataSource, source_id) if source_id else None
+    if source is None:
+        # Nothing to attach messages to; 500 is right because this is a
+        # deployment misconfiguration, not a client error.
+        raise HTTPException(status_code=500, detail="gateway source is not configured")
+
+    parsed = [
+        (message, external_id_for(message.happened_at, message.sender_id, message.text))
+        for message in messages
+    ]
+    existing = _existing_external_ids(
+        session, source.id, {external_id for _, external_id in parsed}
+    )
+    imported = 0
+    seen: set[str] = set(existing)
+    for message, external_id in parsed:
+        if external_id in seen:
+            continue
+        seen.add(external_id)
+        event = Event(
+            user_id=source.user_id,
+            source_id=source.id,
+            sender=message.sender_id,
+            content=message.text,
+            happened_at=message.happened_at,
+            external_id=external_id,
+            status="received",
+        )
+        session.add(event)
+        session.flush()
+        _queue_event_analysis(session, event)
+        imported += 1
+    session.commit()
+
+    logger.info(
+        "gateway %s delivery: received=%d imported=%d",
+        platform,
+        len(messages),
+        imported,
+    )
+    return {"received": len(messages), "imported": imported}
+
+
+@router.post("/{platform}/send")
+def send_message(platform: str, body: SendRequest) -> dict[str, object]:
+    """Send one text message back to the platform."""
+    _platform(platform)
+    text = body.text.strip()
+    to = body.to.strip()
+    if not text or not to:
+        raise HTTPException(status_code=422, detail="to and text must not be empty")
+    try:
+        if platform == "whatsapp":
+            result = meta.send_whatsapp(to, text)
+        else:
+            result = meta.send_messenger(to, text)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    return {"sent": True, "platform": platform, "result": result}
