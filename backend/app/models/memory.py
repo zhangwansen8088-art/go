@@ -14,6 +14,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     ARRAY,
+    JSON,
     BigInteger,
     ForeignKey,
     Index,
@@ -56,6 +57,12 @@ class Memory(Base):
     archived_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), nullable=True
     )
+    #: Retrieval vector, filled lazily on first use and reused afterwards.
+    #: Null means "not embedded yet" (or no embedding service configured).
+    embedding: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
+    #: Which model produced ``embedding``; a different configured model means
+    #: the stored vector is stale and gets recomputed.
+    embedding_model: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=text("now()")
     )

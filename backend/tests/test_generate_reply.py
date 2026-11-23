@@ -856,6 +856,101 @@ def test_query_ranking_still_respects_the_budget(alembic_runner, session):
     assert len(section) <= budget
 
 
+def test_vector_ranking_finds_a_memory_with_no_shared_words(
+    alembic_runner, session, monkeypatch
+):
+    """The point of embeddings: 「想吃点心」 matches 「爱吃桂花糕」."""
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    semantic = _make_memory(session, event.user_id, "外婆爱吃桂花糕")
+    lexical = _make_memory(
+        session,
+        event.user_id,
+        "点心店的老板姓王",
+        approved_at=datetime(2024, 6, 1, tzinfo=timezone.utc),
+    )
+    session.commit()
+
+    from app import embeddings
+
+    vectors = {
+        "她想吃点心": [1.0, 0.0],
+        "外婆爱吃桂花糕": [0.9, 0.1],
+        "点心店的老板姓王": [0.0, 1.0],
+    }
+    monkeypatch.setattr(embeddings, "is_enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "current_model", lambda: "fake-model")
+    monkeypatch.setattr(
+        embeddings, "embed", lambda texts: [vectors[t] for t in texts]
+    )
+
+    section, ids = build_memory_section(
+        session, event.user_id, query="她想吃点心"
+    )
+
+    assert ids == [semantic.id, lexical.id]
+
+
+def test_vector_ranking_falls_back_to_lexical_when_the_service_fails(
+    alembic_runner, session, monkeypatch
+):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    relevant = _make_memory(
+        session,
+        event.user_id,
+        "外婆爱吃桂花糕",
+        approved_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    )
+    newer = _make_memory(
+        session,
+        event.user_id,
+        "外婆每天早起走路",
+        approved_at=datetime(2024, 6, 1, tzinfo=timezone.utc),
+    )
+    session.commit()
+
+    from app import embeddings
+
+    monkeypatch.setattr(embeddings, "is_enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "current_model", lambda: "fake-model")
+    monkeypatch.setattr(embeddings, "embed", lambda texts: None)
+
+    section, ids = build_memory_section(
+        session, event.user_id, query="桂花糕"
+    )
+
+    # Lexical ranking still puts the桂花糕 memory first; nothing raised.
+    assert ids == [relevant.id, newer.id]
+
+
+def test_memory_embeddings_are_stored_once(alembic_runner, session, monkeypatch):
+    alembic_runner.upgrade("head")
+    event = _make_event(session)
+    _make_memory(session, event.user_id, "外婆爱吃桂花糕")
+    session.commit()
+
+    from app import embeddings
+
+    embedded: list[str] = []
+
+    def fake_embed(texts):
+        embedded.extend(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(embeddings, "is_enabled", lambda: True)
+    monkeypatch.setattr(embeddings, "current_model", lambda: "fake-model")
+    monkeypatch.setattr(embeddings, "embed", fake_embed)
+
+    build_memory_section(session, event.user_id, query="点心")
+    first = list(embedded)
+    build_memory_section(session, event.user_id, query="点心")
+
+    # The memory is embedded once and reused; only the query is embedded again.
+    assert first.count("外婆爱吃桂花糕") == 1
+    assert embedded.count("外婆爱吃桂花糕") == 1
+
+
 def test_invalid_model_output_is_permanent(alembic_runner, session, monkeypatch):
     alembic_runner.upgrade("head")
     event = _make_event(session)

@@ -43,7 +43,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app import model_gateway, usage
+from app import embeddings, model_gateway, usage
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
@@ -418,6 +418,48 @@ def _relevance(query: str, content: str) -> float:
     return len(q & c) / math.sqrt(len(q) * len(c))
 
 
+def _rank_by_vectors(
+    session: Session, query: str, memories: list[Memory]
+) -> list[Memory] | None:
+    """Rank by embedding cosine; ``None`` means "use the lexical fallback".
+
+    Vectors are filled lazily and persisted, so the whole set is embedded once
+    rather than on every reply. A stored vector from a different configured
+    model is recomputed — comparing across embedding spaces would be noise,
+    not similarity. Any embedding failure returns ``None``: retrieval degrades
+    to word matching instead of failing the generation.
+    """
+    model = embeddings.current_model() if embeddings.is_enabled() else None
+    if model is None:
+        return None
+
+    stale = [
+        memory
+        for memory in memories
+        if not memory.embedding or memory.embedding_model != model
+    ]
+    if stale:
+        vectors = embeddings.embed([memory.content for memory in stale])
+        if vectors is None:
+            return None
+        for memory, vector in zip(stale, vectors):
+            memory.embedding = vector
+            memory.embedding_model = model
+        session.commit()
+
+    query_vectors = embeddings.embed([query])
+    if not query_vectors:
+        return None
+    query_vector = query_vectors[0]
+
+    scored = [
+        (embeddings.cosine(query_vector, memory.embedding or []), index, memory)
+        for index, memory in enumerate(memories)
+    ]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [memory for _, _, memory in scored]
+
+
 def _approved_memories(
     session: Session, user_id: int, query: str | None = None
 ) -> list[Memory]:
@@ -444,6 +486,11 @@ def _approved_memories(
     )
     if not query or not query.strip():
         return rows
+
+    vector_order = _rank_by_vectors(session, query, rows)
+    if vector_order is not None:
+        return vector_order
+
     # Stable on the recency order the query returned: equal scores keep it.
     scored = [(_relevance(query, memory.content), index, memory)
               for index, memory in enumerate(rows)]
