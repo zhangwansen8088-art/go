@@ -41,6 +41,7 @@ from app import model_gateway
 from app.models.event import Event
 from app.models.memory import Memory
 from app.models.memory_proposal import MemoryProposal
+from app.models.reply_candidate import ReplyCandidate
 from app.models.reply_feedback import ReplyFeedback
 from app.models.source import DataSource
 from app.models.task import Task
@@ -416,6 +417,64 @@ def test_workflow_null_memory_stores_nothing(alembic_runner, session, monkeypatc
     assert session.execute(select(func.count()).select_from(MemoryProposal)).scalar_one() == 0
     assert _memory_count(session) == 0
     assert outcome.details.proposal_ids == []
+
+
+# --------------------------------------------------------------------------
+# the trigger wired in the gap task: feedback → task → worker → proposal
+# --------------------------------------------------------------------------
+
+
+def test_feedback_post_runs_the_whole_proposal_chain(client, fake_gateway):
+    """E2E: feedback enqueues a proposal task; a worker run stores a proposal.
+
+    ``memories`` stays empty — the workflow may only propose, and approval is
+    the only way a memory is created.
+    """
+    from app import worker
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user, event = _seed_user_with_event(session, "chain")
+        candidate = ReplyCandidate(
+            event_id=event.id,
+            request_id=uuid.uuid4().hex,
+            content="好的，明天下午三点见。",
+            provider="fake-provider",
+            model="fake-model",
+        )
+        session.add(candidate)
+        session.commit()
+        user_id = user.id
+        event_id = event.id
+        candidate_id = candidate.id
+
+    response = client.post(
+        "/api/feedback",
+        json={
+            "user_id": user_id,
+            "candidate_id": candidate_id,
+            "action": "accepted",
+        },
+    )
+    assert response.status_code == 201
+
+    with SessionLocal() as session:
+        tasks = session.execute(select(Task)).scalars().all()
+        assert len(tasks) == 1
+        assert tasks[0].task_type == "memory_proposal"
+        assert tasks[0].idempotency_key.startswith("memory-proposal:")
+
+    # The worker claims the enqueued task and runs the proposal workflow.
+    with SessionLocal() as session:
+        assert worker.process_one(session, "w-chain") is True
+
+    with SessionLocal() as session:
+        proposals = session.execute(select(MemoryProposal)).scalars().all()
+        assert len(proposals) == 1
+        assert proposals[0].status == "pending"
+        assert proposals[0].user_id == user_id
+        assert proposals[0].source_event_ids == [event_id]
+        assert _memory_count(session) == 0
 
 
 def test_workflow_drops_source_events_of_another_user(

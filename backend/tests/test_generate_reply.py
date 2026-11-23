@@ -11,8 +11,10 @@ Contract requirements pinned by the brief:
    that returns three candidates where two are identical stores two rows.
 3. **``action == "edited"`` requires ``final_content``.** An edit with no
    text tells you nothing later, so it is rejected with 422.
-4. **Feedback never creates a memory.** V1 only records the action; memory
-   proposals are a later task. A test asserts no other table grows.
+4. **Feedback never creates a memory.** Recording feedback writes exactly one
+   ``reply_feedback`` row, one ``memory_proposal`` task and its outbox row.
+   No ``memory*`` table grows: the proposal workflow is the only producer of
+   proposals, and approval is the only writer of ``memories``.
 5. **Feedback is tied to the candidate's event.** An unknown candidate id is
    rejected (404), and a mismatched explicit ``event_id`` is rejected (422).
 """
@@ -740,8 +742,14 @@ def _row_counts(session) -> dict[str, int]:
     }
 
 
-def test_feedback_does_not_create_a_memory(client, session, candidate):
-    """V1 records the action only — memory proposals are a later task."""
+def test_feedback_enqueues_proposal_but_creates_no_memory(client, session, candidate):
+    """Feedback records the action and enqueues one proposal task — nothing more.
+
+    The invariant was widened when the proposal trigger was connected in the
+    gap task: feedback now legitimately writes ``tasks`` and ``outbox`` too.
+    What still must hold is that no ``memory*`` table grows — the workflow
+    only proposes, and human approval is the only writer of ``memories``.
+    """
     before = _row_counts(session)
 
     response = client.post(
@@ -758,16 +766,16 @@ def test_feedback_does_not_create_a_memory(client, session, candidate):
     session.expire_all()
     after = _row_counts(session)
 
-    # The only table that may grow is reply_feedback, by exactly one row.
+    # The feedback row, the proposal task and its outbox row, exactly one each.
     grown = {
         name: after[name] - before.get(name, 0)
         for name in after
         if after[name] != before.get(name, 0)
     }
-    assert grown == {"reply_feedback": 1}
+    assert grown == {"reply_feedback": 1, "tasks": 1, "outbox": 1}
 
-    # Explicit guard for the task that will add memory tables: none may gain
-    # a row from recording feedback.
+    # Guard for the memory stage: recording feedback may not create a proposal
+    # or a memory on its own.
     for name, count in after.items():
         if "memor" in name:
             assert count == 0

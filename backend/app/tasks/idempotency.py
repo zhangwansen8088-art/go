@@ -14,6 +14,11 @@ accidental double click is harmless while genuinely new work (a new
 # prompts change, and new events pick up the new version (design §6.6).
 PIPELINE_VERSION = "v1.0.0"
 
+#: Extractor version folded into a memory-proposal key. Bump it when the
+#: proposal prompt or parsing logic changes, so an old feedback row can be
+#: re-proposed under the new extractor without colliding with the old task.
+EXTRACTOR_VERSION = "v1"
+
 
 def event_analysis(event_id: int, pipeline_version: str) -> str:
     return f"event-analysis:{event_id}:{pipeline_version}"

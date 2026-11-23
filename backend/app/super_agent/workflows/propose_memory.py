@@ -41,6 +41,7 @@ from app.models.event import Event
 from app.models.memory_proposal import MemoryProposal
 from app.models.reply_feedback import ReplyFeedback
 from app.models.task import Task
+from app.tasks import idempotency
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ def _extractor_version(task: Task) -> str:
         _feedback_part, sep, version_part = tail.rpartition(":")
         if sep and version_part:
             return version_part
-    return "v1"
+    return idempotency.EXTRACTOR_VERSION
 
 
 def _load_feedback(session: Session, task: Task) -> tuple[ReplyFeedback, Event]:

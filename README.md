@@ -146,21 +146,19 @@ always-empty list.
   enumerable. The API must stay behind TLS and must not be opened to the
   public internet as-is. `ALLOWED_ORIGINS` is off by default for the same
   reason.
-- **No API creates users or data sources.** A fresh deployment has nothing to
-  import into until rows exist. Seed them manually, e.g.:
-
-  ```sql
-  INSERT INTO users (email) VALUES ('me@example.com');
-  INSERT INTO data_sources (user_id, kind, label)
-       VALUES (1, 'wechat_export', 'first import');
-  ```
-
-  The frontend asks for the `user_id` this produces.
+- **User and data-source creation is open.** `POST /api/users` (`{email}`) and
+  `POST /api/data-sources` (`{user_id, kind, label}`) exist so a fresh
+  deployment can bootstrap. They are unauthenticated by design, like the rest
+  of V1, and must not be exposed to the public internet as-is.
 - **`/api/usage` failure counters are process-local.** Usage *recording*
   happens in the worker process; the endpoint is served by the api process, so
   the failure counters read 0 in the standard split-process deployment. The
   ERROR/WARNING log lines are the authoritative signal.
-- **Memory proposals are not enqueued yet** (the workflow exists, no producer
-  calls it), so that stage never runs from the normal chain.
 - The static mount serves every file in `frontend/` — keep only public assets
   there.
+
+`POST /api/feedback` enqueues the `memory_proposal` task in the same
+transaction as the feedback row, so the proposal stage runs from the normal
+chain. The workflow only writes `memory_proposals`; approving a proposal via
+`POST /api/memories/proposals/{id}/review` is still the only way a `memories`
+row is created.

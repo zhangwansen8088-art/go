@@ -10,8 +10,10 @@ Rules this endpoint enforces (Task 8):
   **and owned by the caller's ``user_id``** (404 otherwise). The recorded
   ``event_id`` is taken from the candidate, never trusted from the client. A
   caller that also sends ``event_id`` must match, or it is 422.
-* **No memory is created here.** V1 records the disposition only; memory
-  proposals are a later task.
+* **No memory is created here.** Recording feedback enqueues one
+  ``memory_proposal`` task (in the same transaction as the feedback row), and
+  that workflow may only write ``memory_proposals``. Human approval is still
+  the only way a ``memories`` row comes into being.
 
 Scoping note: as in :mod:`app.api.replies`, V1 has no auth header, so the
 caller states ``user_id`` explicitly and ownership is enforced by walking
@@ -32,6 +34,8 @@ from app.db import get_session
 from app.models.event import Event
 from app.models.reply_candidate import ReplyCandidate
 from app.models.reply_feedback import ReplyFeedback
+from app.tasks import idempotency
+from app.tasks.create import create_task
 
 router = APIRouter(prefix="/api", tags=["feedback"])
 
@@ -88,6 +92,19 @@ def record_feedback(
         final_content=final_content,
     )
     session.add(feedback)
+    # Assign the feedback id first: the proposal's idempotency key is built
+    # from it. ``create_task`` writes the task and its outbox row through the
+    # same session, so the feedback and the task commit together or not at all.
+    session.flush()
+    create_task(
+        session,
+        "memory_proposal",
+        idempotency.memory_proposal(feedback.id, idempotency.EXTRACTOR_VERSION),
+        {
+            "feedback_id": feedback.id,
+            "extractor_version": idempotency.EXTRACTOR_VERSION,
+        },
+    )
     session.commit()
 
     return {
