@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -36,7 +37,7 @@ from app import model_gateway
 from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
-from app.models.persona import PersonaClaim, PersonaVersion
+from app.models.persona import PersonaClaim, PersonaConflict, PersonaVersion
 from app.models.reply_candidate import ReplyCandidate
 from app.models.task import Task
 from app.models.user import User
@@ -64,6 +65,12 @@ _PERSONA_HEADER = (
     "Persona notes: how this person talks and what they care about. "
     "Match the tone and phrasing below, but do not invent facts and do not "
     "treat these notes as the content to answer."
+)
+
+#: Conflicts are the lowest-priority section (design §9.1): a hint, never a
+#: verdict. The model is told not to choose a side for the user.
+_PERSONA_CONFLICT_INSTRUCTION = (
+    "Unresolved disagreements in these notes: do not take a side for the user."
 )
 
 #: One "…" marks a cut claim.
@@ -174,32 +181,104 @@ def _persona_claims(session: Session, version_id: int) -> list[str]:
     ]
 
 
+def _persona_conflicts(session: Session, version_id: int) -> list[tuple[str, str]]:
+    """Unresolved claim pairs, in insertion order, whitespace-normalized."""
+    rows = session.execute(
+        select(PersonaConflict)
+        .where(PersonaConflict.version_id == version_id)
+        .order_by(PersonaConflict.id)
+    ).scalars().all()
+    pairs: list[tuple[str, str]] = []
+    for row in rows:
+        a = " ".join(row.a.split())
+        b = " ".join(row.b.split())
+        if a and b:
+            pairs.append((a, b))
+    return pairs
+
+
+def _is_grapheme_extender(char: str) -> bool:
+    """True for code points that continue the grapheme before them."""
+    code = ord(char)
+    return (
+        unicodedata.combining(char) != 0
+        or 0xFE00 <= code <= 0xFE0F  # variation selectors
+        or 0xE0100 <= code <= 0xE01EF  # variation selectors supplement
+        or code == 0x200D  # zero-width joiner
+        or 0x1F3FB <= code <= 0x1F3FF  # emoji skin-tone modifiers
+    )
+
+
+def _is_trailing_joiner(char: str) -> bool:
+    """True for code points that dangle when nothing follows them."""
+    code = ord(char)
+    return code == 0x200D or 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF
+
+
+def _avoid_grapheme_split(text: str, end: int) -> int:
+    """Move ``end`` left so ``text[:end]`` ends on a whole grapheme.
+
+    Python indexing is by code point, so it already cannot split an encoded
+    character. This additionally keeps a base character with its combining
+    marks / variation selectors and keeps a ZWJ sequence from ending on the
+    joiner (``é`` must not become ``e``; a trailing U+200D must not survive).
+    """
+    while 0 < end < len(text):
+        if _is_grapheme_extender(text[end]):
+            end -= 1  # the next code point continues this grapheme
+            continue
+        if _is_trailing_joiner(text[end - 1]):
+            end -= 1  # the prefix would end on a dangling joiner
+            continue
+        break
+    return end
+
+
 def _clip(text: str, limit: int) -> str:
     """Longest useful prefix of ``text`` that fits ``limit`` characters.
 
     Python strings are sequences of Unicode code points, so indexing and
     slicing never split an encoded character — no byte operation happens
     here. The result ends with an ellipsis and is at most ``limit``
-    characters long. The cut prefers a sentence terminator, then whitespace,
-    and only falls back to a hard cut when the text offers no boundary.
+    characters long. The cut prefers a sentence terminator anywhere in the
+    prefix (no half-way floor: a period near the start is still a boundary),
+    then whitespace, and only falls back to a hard cut when the text offers
+    no boundary. Either way the cut is pulled back so a base character never
+    loses its combining marks and a ZWJ sequence never ends on its joiner.
     """
     if limit <= 1:
         return ""
     if len(text) <= limit:
         return text
 
-    head = text[: limit - 1]  # leave room for the ellipsis
-    floor = len(head) // 2  # do not throw away most of what fits
+    cut = limit - 1  # leave room for the ellipsis
 
-    boundary = max(head.rfind(mark) for mark in _SENTENCE_ENDINGS)
-    if boundary >= floor:
-        head = head[: boundary + 1]
+    boundary = max(text.rfind(mark, 0, cut) for mark in _SENTENCE_ENDINGS)
+    if boundary >= 0:
+        cut = boundary + 1
     else:
-        space = head.rfind(" ")
-        if space >= floor:
-            head = head[:space]
+        # The whitespace fallback keeps a halfway floor: cutting at a space
+        # in the first few characters would throw away most of what fits.
+        space = text.rfind(" ", 0, cut)
+        if space >= cut // 2:
+            cut = space
 
-    return head.rstrip() + _ELLIPSIS
+    cut = _avoid_grapheme_split(text, cut)
+    return text[:cut].rstrip() + _ELLIPSIS
+
+
+def _coerce_budget(budget: object) -> int | None:
+    """``budget`` as an int, or ``None`` (with a warning) if it is not one.
+
+    Configuration can hand us ``2000`` as a string or a float; silently
+    returning an empty block would make "persona isn't working" very hard to
+    diagnose, so a non-coercible value is logged.
+    """
+    try:
+        return int(budget)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        logger.warning("persona budget %r is not an integer; no persona block", budget)
+        return None
 
 
 def build_persona_block(
@@ -209,17 +288,22 @@ def build_persona_block(
 
     Hard rules (design §9.1):
 
-    * only ``interaction`` and ``personality`` claims are rendered;
+    * only ``interaction`` and ``personality`` claims are rendered, then
+      ``conflicts`` as the lowest-priority hint;
     * the returned string is at most ``budget`` characters — the limit is on
       the block, and it is counted in characters, not bytes;
     * no active ``ready`` version (or no eligible claim) returns ``""`` so the
       caller can omit the section entirely instead of rendering an empty
       header;
-    * a claim is truncated at a sentence boundary where one exists, and its
-      ellipsis keeps the total under budget.
+    * claims are rendered before conflicts, so a tight budget drops the
+      conflict hint rather than shrinking the voice; a claim is truncated at
+      a sentence boundary where one exists, and its ellipsis keeps the total
+      under budget.
     """
-    if not isinstance(budget, int) or budget <= 0:
+    coerced = _coerce_budget(budget)
+    if coerced is None or coerced <= 0:
         return ""
+    budget = coerced
 
     version = _active_ready_version(session, user_id)
     if version is None:
@@ -232,6 +316,7 @@ def build_persona_block(
         return ""
     block = _PERSONA_HEADER
 
+    claims_truncated = False
     for text in claims:
         line = f"\n- {text}"
         if len(block) + len(line) <= budget:
@@ -242,11 +327,26 @@ def build_persona_block(
         room = budget - len(block) - len("\n- ") - 1  # 1 = ellipsis
         if room >= _MIN_CLIPPED_CHARS:
             block += f"\n- {_clip(text, room + 1)}"
+        claims_truncated = True
         break
 
     # Nothing fit after the header: no block at all, never a bare header.
     if block == _PERSONA_HEADER:
         return ""
+
+    # Conflicts come last and are all-or-nothing: a clipped contradiction
+    # would misrepresent one side, and they must never displace the claims.
+    if not claims_truncated:
+        introduced = False
+        for a, b in _persona_conflicts(session, version.id):
+            addition = f"\n- {a} ↔ {b}"
+            if not introduced:
+                addition = f"\n{_PERSONA_CONFLICT_INSTRUCTION}{addition}"
+            if len(block) + len(addition) > budget:
+                break
+            block += addition
+            introduced = True
+
     return block
 
 

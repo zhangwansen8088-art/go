@@ -17,14 +17,17 @@ The rules this file pins down:
 """
 
 import json
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app import model_gateway, worker
 from app.models.event import Event
-from app.models.persona import PersonaClaim, PersonaVersion
+from app.models.persona import PersonaClaim, PersonaConflict, PersonaVersion
 from app.models.reply_candidate import ReplyCandidate
 from app.models.source import DataSource
 from app.models.user import User
@@ -51,9 +54,8 @@ def schema(alembic_runner):
 
 
 def _make_user(session, *, email_suffix: str = "a") -> User:
-    user = User(
-        email=f"persona-{email_suffix}-{datetime.now().timestamp()}@example.com"
-    )
+    # uuid4 keeps two users in one test from colliding on the unique email.
+    user = User(email=f"persona-{email_suffix}-{uuid4().hex}@example.com")
     session.add(user)
     session.flush()
     return user
@@ -65,13 +67,14 @@ def _make_version(
     *,
     status: str = "ready",
     claims: tuple[tuple[str, str], ...] = (),
+    conflicts: tuple[tuple[str, str], ...] = (),
     version: int = 1,
 ) -> PersonaVersion:
     row = PersonaVersion(
         user_id=user.id,
         version=version,
         status=status,
-        material_fingerprint=f"fp-{user.id}-{version}-{status}",
+        material_fingerprint=f"fp-{uuid4().hex}",
         material_count=3,
         pipeline_version="test",
     )
@@ -86,6 +89,8 @@ def _make_version(
                 evidence_level="verbatim",
             )
         )
+    for a, b in conflicts:
+        session.add(PersonaConflict(version_id=row.id, a=a, b=b, note=""))
     session.flush()
     return row
 
@@ -176,6 +181,20 @@ def test_only_interaction_and_personality_included(session, active_version):
     assert MEMORY_TEXT not in block
     assert INTERACTION_TEXT in block
     assert PERSONALITY_TEXT in block
+
+
+def test_interaction_lines_precede_personality_lines(session, active_version):
+    block = build_persona_block(session, user_id=active_version.user_id)
+
+    assert block.index(INTERACTION_TEXT) < block.index(PERSONALITY_TEXT)
+
+
+def test_repeated_calls_render_identically(session, active_version):
+    """Stable ordering: the same version must always yield the same bytes."""
+    first = build_persona_block(session, user_id=active_version.user_id)
+    second = build_persona_block(session, user_id=active_version.user_id)
+
+    assert first == second
 
 
 def test_version_with_only_memory_and_procedure_yields_empty_block(session, schema):
@@ -274,9 +293,134 @@ def test_truncation_ends_at_a_sentence_boundary(session, schema):
     assert block[-2] == "。"
 
 
+def _single_claim_block(session, text: str, *, budget: int) -> str:
+    user = _make_user(session)
+    version = _make_version(session, user, claims=(("interaction", text),))
+    user.active_persona_version_id = version.id
+    session.flush()
+    return build_persona_block(session, user_id=user.id, budget=budget)
+
+
+def test_truncation_keeps_a_base_character_with_its_combining_marks(session, schema):
+    """``é`` (e + U+0301) must never lose its mark to a truncation cut."""
+    # Built from escapes so the source keeps the decomposed form explicit.
+    decomposed = "e" + "\u0301"
+    block = _single_claim_block(session, decomposed * 1000, budget=500)
+
+    assert block.endswith("…")
+    assert block[-2] == "\u0301"
+
+
+def test_truncation_never_leaves_a_dangling_zwj(session, schema):
+    """A ZWJ sequence must not be cut between the joiner and its joined glyph."""
+    zwj = "\u200d"
+    text = ("\U0001F469" + zwj + "\U0001F4BB") * 500  # woman, ZWJ, laptop
+    block = _single_claim_block(session, text, budget=400)
+
+    assert len(block) <= 400
+    assert zwj + "…" not in block
+    assert block[-2] != zwj
+
+
 def test_tiny_budget_yields_empty_block(session, active_version):
     """Even the header cannot fit -> degrade to no persona block at all."""
     assert build_persona_block(session, user_id=active_version.user_id, budget=5) == ""
+
+
+# --------------------------------------------------------------------------
+# budget coercion: config may hand us a string or a float
+# --------------------------------------------------------------------------
+
+
+def test_numeric_string_budget_is_coerced(session, active_version):
+    block = build_persona_block(session, user_id=active_version.user_id, budget="2000")
+
+    assert INTERACTION_TEXT in block
+    assert len(block) <= 2000
+
+
+def test_float_budget_is_coerced(session, active_version):
+    block = build_persona_block(
+        session, user_id=active_version.user_id, budget=2000.9
+    )
+
+    assert INTERACTION_TEXT in block
+
+
+def test_non_numeric_budget_returns_empty_and_warns(
+    session, active_version, caplog
+):
+    # ``alembic upgrade`` runs ``fileConfig`` in this process, and its default
+    # ``disable_existing_loggers=True`` disables loggers created before it —
+    # including the app's module loggers. Re-enable just for the capture.
+    logger = logging.getLogger("app.super_agent.workflows.generate_reply")
+    was_disabled = logger.disabled
+    logger.disabled = False
+    try:
+        with caplog.at_level("WARNING", logger=logger.name):
+            block = build_persona_block(
+                session, user_id=active_version.user_id, budget="lots"
+            )
+    finally:
+        logger.disabled = was_disabled
+
+    assert block == ""
+    assert any(
+        "persona budget" in record.getMessage() for record in caplog.records
+    )
+
+
+# --------------------------------------------------------------------------
+# conflicts: lowest priority, hint only, never pick a side
+# --------------------------------------------------------------------------
+
+
+CONFLICT_A = "喜欢直接说结论"
+CONFLICT_B = "喜欢先铺垫再说"
+
+
+def test_conflicts_are_rendered_with_a_no_side_instruction(session, schema):
+    user = _make_user(session)
+    version = _make_version(
+        session,
+        user,
+        claims=(("interaction", INTERACTION_TEXT),),
+        conflicts=((CONFLICT_A, CONFLICT_B),),
+    )
+    user.active_persona_version_id = version.id
+    session.flush()
+
+    block = build_persona_block(session, user_id=user.id)
+
+    assert CONFLICT_A in block
+    assert CONFLICT_B in block
+    assert "do not take a side" in block.lower()
+    assert len(block) <= 2000
+
+
+def test_conflicts_are_dropped_before_claims_are_shrunk(session, schema):
+    """A tight budget drops the conflict hint; the voice is not shrunk for it."""
+    base_user = _make_user(session)
+    base_version = _make_version(
+        session, base_user, claims=(("interaction", LONG_CLAIM),)
+    )
+    base_user.active_persona_version_id = base_version.id
+    session.flush()
+    base = build_persona_block(session, user_id=base_user.id, budget=600)
+
+    conflict_user = _make_user(session)
+    conflict_version = _make_version(
+        session,
+        conflict_user,
+        claims=(("interaction", LONG_CLAIM),),
+        conflicts=((CONFLICT_A, CONFLICT_B),),
+    )
+    conflict_user.active_persona_version_id = conflict_version.id
+    session.flush()
+    tight = build_persona_block(session, user_id=conflict_user.id, budget=600)
+
+    assert tight == base
+    assert "do not take a side" not in tight.lower()
 
 
 # --------------------------------------------------------------------------
@@ -347,7 +491,10 @@ def test_generation_works_without_persona(session, schema, fake_gateway):
     session.commit()
 
     assert result.details.candidate_ids
-    rows = session.query(ReplyCandidate).all()
+    # Scope to this event; the table is shared across the worker's suite.
+    rows = session.execute(
+        select(ReplyCandidate).where(ReplyCandidate.event_id == event.id)
+    ).scalars().all()
     assert len(rows) == 2
 
     system, _user_prompt = fake_gateway[0]
