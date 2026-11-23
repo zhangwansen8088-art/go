@@ -749,13 +749,12 @@ def test_criterion_09_revoked_source_returns_403(client):
 
 
 def test_criterion_10a_generation_uses_an_approved_memory(client):
-    """FAILS TODAY: generation never reads ``memories`` or fills ``used_memory_ids``.
+    """An approved memory reaches the prompt and is traced on the candidate.
 
     Design §9.1 lists "（可选）相关记忆" in the generation prompt and §11.10
     requires ``used_memory_ids`` to contain the approved memory. The workflow
-    currently writes ``used_memory_ids=[]`` unconditionally
-    (``generate_reply._insert_candidate``) and builds no memory section.
-    This test asserts the criterion, not the implementation.
+    renders the user's approved, non-archived memories (newest first, budgeted)
+    and records the ids it actually sent.
     """
     user_id, source_id = _seed_user_source("crit10")
     event_id = _seed_event(user_id, source_id, status="ready")
@@ -1241,11 +1240,11 @@ REAL_MODEL_NAME = os.environ.get("REAL_MODEL_NAME", "gemma4:12b-it-q4_K_M")
 def test_real_model_analysis_generation_and_distillation(alembic_runner):
     """One real-model run through the production gateway and workflows.
 
-    ``MEM_LLM_TIMEOUT`` is documented in the brief but **not implemented** by
-    ``app.model_gateway`` (only ``MEM_LLM_MAX_TOKENS`` is read). The gateway is
-    therefore built here with an explicit 900 s timeout through its documented
-    seam, while every other production rule (max_tokens, usage accounting,
-    retries) still applies.
+    The gateway is built here with an explicit 900 s timeout through its
+    documented seam (``MEM_LLM_TIMEOUT`` also honours this now, but the
+    real-model run is opt-in and must not depend on the caller's environment),
+    while every other production rule (max_tokens, usage accounting, retries)
+    still applies.
     """
     import app.model_gateway as gateway_module
     from app.super_agent.workflows import analyze_event, distill_persona, generate_reply
