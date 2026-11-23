@@ -444,6 +444,48 @@ def test_distill_does_not_hold_long_transaction(alembic_runner, session):
     assert session.in_transaction() is False
 
 
+def test_lost_lease_aborts_before_writing_claims(
+    alembic_runner, session, monkeypatch
+):
+    """If the lease is re-claimed mid-build, stop before ``_mark_ready``."""
+    from app.super_agent.workflows import distill_persona
+    from app.tasks import claim
+
+    alembic_runner.upgrade("head")
+    user = _seed_user(session)
+    _seed_event(session, user)
+    session.commit()
+
+    task, _fingerprint = _persona_task_for(session, user.id)
+    # Act as if claim_next had recorded the owner on the instance.
+    task.claimed_by = "worker-1"
+    session.commit()
+
+    fake = FakeLLM()
+    renewals = {"n": 0}
+
+    def flaky_renew(session_, task_, lease_seconds=claim.DEFAULT_LEASE_SECONDS):
+        renewals["n"] += 1
+        return renewals["n"] < 3
+
+    monkeypatch.setattr(claim, "renew_lease", flaky_renew)
+
+    with pytest.raises(distill_persona.LeaseLost):
+        run_distill(session, user.id, gateway=fake, task=task)
+
+    assert renewals["n"] == 3  # heartbeat before each model call
+    assert len(fake.calls) == 2  # aborted before the third dimension
+    assert session.in_transaction() is False
+
+    session.expire_all()
+    version = session.execute(
+        select(PersonaVersion).where(PersonaVersion.user_id == user.id)
+    ).scalar_one()
+    assert version.status == "building"  # not failed
+    assert version.error is None
+    assert _count(session, PersonaClaim) == 0
+
+
 # --------------------------------------------------------------------------
 # requirement 2: fingerprint idempotency
 # --------------------------------------------------------------------------
@@ -776,6 +818,69 @@ def test_api_distill_rejects_fewer_than_three_materials(
 def test_api_distill_unknown_user_is_404(client, fake_generate):
     response = client.post("/api/persona/distill", json={"user_id": 999999})
     assert response.status_code == 404
+
+
+def test_api_reenqueues_after_a_permanently_failed_task(
+    client, seeded_user, fake_generate
+):
+    """A dead task must not brick the fingerprint: the next click retries."""
+    first = _enqueue(client, seeded_user.user_id).json()
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        task = session.get(Task, first["task_id"])
+        task.status = "failed"
+        task.error = "permanent model contract error"
+        session.commit()
+
+    second = _enqueue(client, seeded_user.user_id)
+    assert second.status_code == 202
+    body = second.json()
+    assert body["task_id"] != first["task_id"]
+
+    with SessionLocal() as session:
+        task = session.get(Task, body["task_id"])
+        assert task.idempotency_key.endswith(":retry-1")
+        assert task.status == "queued"
+
+    # The retry really produces the (reused) ready version.
+    assert _run_one_task() is True
+    versions = _versions(seeded_user.user_id)
+    assert len(versions) == 1
+    assert versions[0].status == "ready"
+
+
+def test_rate_limit_during_build_leaves_version_building(
+    client, seeded_user, fake_generate, monkeypatch
+):
+    """A 429 parks the task; the version must not look failed while waiting."""
+    enqueued = _enqueue(client, seeded_user.user_id).json()
+
+    from app import model_gateway
+
+    def limited(system: str, user: str):
+        raise model_gateway.RateLimited(30)
+
+    monkeypatch.setattr(model_gateway, "generate", limited)
+
+    assert _run_one_task() is True
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        task = session.get(Task, enqueued["task_id"])
+        assert task.status == "retrying"
+        assert task.rate_limited_until is not None
+
+        version = session.execute(
+            select(PersonaVersion).where(
+                PersonaVersion.user_id == seeded_user.user_id
+            )
+        ).scalar_one()
+        assert version.status == "building"  # not failed
+        assert version.error is None
+        assert _count(session, PersonaClaim) == 0
 
 
 def test_worker_run_produces_a_ready_version(

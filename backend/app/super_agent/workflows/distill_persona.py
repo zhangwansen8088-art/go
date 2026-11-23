@@ -35,6 +35,7 @@ produces a duplicate version.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -50,7 +51,7 @@ from app.model_gateway import PermanentTaskError
 from app.models.event import Event
 from app.models.persona import PersonaVersion
 from app.models.task import Task
-from app.tasks import idempotency
+from app.tasks import claim, idempotency
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,19 @@ _MAX_RESERVE_ATTEMPTS = 5
 _MAX_ERROR_CHARS = 1000
 
 _IDEMPOTENCY_PREFIX = "persona-distill:"
+
+
+class LeaseLost(RuntimeError):
+    """Another worker re-claimed the task while this one was building.
+
+    A lost lease is not a failed build: the new owner resumes the same
+    ``building`` version, so this worker must stop *before* writing anything.
+    ``retryable`` is set for the worker's classifier, though the fenced
+    ``finish.fail`` will normally refuse to touch a task someone else owns.
+    """
+
+    retryable = True
+    rate_limited = False
 
 
 class LLMClient(Protocol):
@@ -245,14 +259,37 @@ def _reserve_version(
 # --------------------------------------------------------------------------
 
 
+def _renew_model_lease(session: Session, task: Task | None) -> bool:
+    """Heartbeat the task lease before a model call; ``False`` if it is gone.
+
+    The build can take longer than the 300 s lease. Without a heartbeat the
+    reaper would return the task to ``retrying`` and a second worker could
+    claim the *same* task id — which the resume test treats as "my own build".
+    Renewing before every model call keeps that window closed. The renewal is
+    a short write and is committed immediately, so the model call still runs
+    with no transaction open.
+
+    A task with no owner (direct invocation in tests) has no lease to renew.
+    """
+    if task is None or claim.claimed_owner(task) is None:
+        return True
+    renewed = claim.renew_lease(session, task)
+    session.commit()
+    return renewed
+
+
 def _distill(
     gateway: LLMClient,
     material: list[persona_store.MaterialEvent],
+    *,
+    before_model_call: Callable[[], None] | None = None,
 ) -> tuple[dict[str, list[Any]], list[Any], list[dict], float]:
     """Run every model call; returns ``(per_dimension, all_claims, conflicts, coverage)``.
 
     Deliberately pure with respect to the database: it is called only after the
     session has been committed and before the next write transaction starts.
+    ``before_model_call`` runs before each completion so the caller can renew
+    the task lease (and abort with :class:`LeaseLost` if it is gone).
     """
     messages = [_as_message(item) for item in material]
     blob = "\n".join(message.text for message in messages)
@@ -263,6 +300,8 @@ def _distill(
         dimension: set() for dimension in extract.DIMENSIONS
     }
     for dimension in extract.DIMENSIONS:
+        if before_model_call is not None:
+            before_model_call()
         drafts, _inline_conflicts = extract.extract_dimension(
             gateway, dimension, messages
         )
@@ -285,6 +324,8 @@ def _distill(
         for dimension in extract.DIMENSIONS
         for claim in per_dimension[dimension]
     ]
+    if all_claims and before_model_call is not None:
+        before_model_call()
     conflicts = (
         extract.extract_conflicts(gateway, all_claims, blob) if all_claims else []
     )
@@ -356,15 +397,16 @@ def run_distill(
     user_id: int,
     gateway: LLMClient | None = None,
     *,
-    task_id: int | None = None,
+    task: Task | None = None,
 ) -> DistillResult:
     """Distill ``user_id``'s live material; returns without an open transaction.
 
-    ``task_id`` binds this build to the task attempting it. The workflow path
-    passes it so a retried task can resume its own orphaned ``building`` row;
-    direct callers (tests) may omit it.
+    ``task`` binds this build to the task attempting it. It is used to resume
+    the task's own orphaned ``building`` row and to heartbeat the task lease
+    before every model call; direct callers (tests) may omit it.
     """
     gateway = GatewayLLMClient() if gateway is None else gateway
+    task_id = None if task is None else task.id
 
     # 1. Load and copy the material, then end the read transaction.
     material = _load_material(session, user_id)
@@ -394,14 +436,25 @@ def run_distill(
         )
         return result
 
-    # 3. Model calls with no transaction open.
+    def renew_or_abort() -> None:
+        if not _renew_model_lease(session, task):
+            raise LeaseLost(
+                "persona distillation lost its task lease; "
+                "another worker owns the task"
+            )
+
+    # 3. Model calls with no transaction open, heartbeat before each one.
     try:
         if material:
             per_dimension, _all_claims, conflicts, coverage = _distill(
-                gateway, material
+                gateway, material, before_model_call=renew_or_abort
             )
         else:
             per_dimension, conflicts, coverage = {}, [], 0.0
+    except LeaseLost:
+        # Another worker re-claimed the task and will resume this same
+        # ``building`` row. Do not mark it failed and do not write anything.
+        raise
     except DistillError as exc:
         # A malformed model answer is permanent: retrying the same prompt will
         # fail identically. Never echo the model output into the error.
@@ -410,7 +463,11 @@ def run_distill(
             "persona distillation model response was not valid JSON"
         ) from exc
     except Exception as exc:
-        _mark_failed(session, version_id, exc)
+        # A 429 is not a build failure: the worker parks the task and the same
+        # task resumes this ``building`` row when the wait is over. Marking it
+        # failed here would show users a spurious failure while they wait.
+        if not getattr(exc, "rate_limited", False):
+            _mark_failed(session, version_id, exc)
         raise
 
     # 4. Write the snapshot in one short transaction.
@@ -458,6 +515,4 @@ def _payload_user_id(task: Task) -> int:
 
 def run(session: Session, task: Task) -> DistillResult:
     """Task entry point. Commits internally; returns with no open transaction."""
-    return run_distill(
-        session, _payload_user_id(task), task_id=task.id
-    )
+    return run_distill(session, _payload_user_id(task), task=task)

@@ -49,6 +49,7 @@ from app.models.persona import (
     PersonaConflict,
     PersonaVersion,
 )
+from app.models.task import Task
 from app.models.user import User
 from app.persona_store import material_fingerprint
 from app.tasks import idempotency
@@ -59,6 +60,10 @@ router = APIRouter(prefix="/api/persona", tags=["persona"])
 #: Design 链路 B: distillation needs at least three finished messages. A
 #: thinner corpus produces a caricature, not a persona.
 MIN_MATERIALS = 3
+
+#: A permanently failed task must not brick the fingerprint: a new click
+#: enqueues ``...:retry-N``. This bound only stops a pathological loop.
+_MAX_ENQUEUE_ATTEMPTS = 20
 
 
 class DistillRequest(BaseModel):
@@ -88,6 +93,30 @@ def _live_material_ids(session: Session, user_id: int) -> list[int]:
             .order_by(Event.id)
         ).scalars()
     )
+
+
+def _enqueue_distillation(
+    session: Session, user_id: int, fingerprint: str, payload: dict[str, object]
+) -> Task:
+    """Get the current task for this material, or enqueue the next retry.
+
+    ``create_task`` is idempotent, which is exactly right while a task is
+    queued/processing/retrying/succeeded. A **permanently failed** task,
+    though, would be returned forever and the fingerprint would be bricked;
+    in that case the key gains ``:retry-N`` and a fresh task is enqueued. The
+    workflow reuses the failed version row via its ``failed -> building`` CAS,
+    so retrying does not create a second version.
+    """
+    base = idempotency.persona_distill(user_id, fingerprint)
+    key = base
+    task: Task | None = None
+    for attempt in range(_MAX_ENQUEUE_ATTEMPTS):
+        task = create_task(session, "persona_distillation", key, payload)
+        if task.status != "failed":
+            return task
+        key = f"{base}:retry-{attempt + 1}"
+    assert task is not None  # pragma: no cover - the loop always runs once
+    return task
 
 
 def _coverage(value) -> float | None:
@@ -166,7 +195,8 @@ def distill(
 
     The route does **no** model work. ``create_task`` is idempotent on the
     fingerprint key, so a repeat click returns the in-flight/succeeded task
-    instead of enqueueing a second distillation.
+    instead of enqueueing a second distillation. A permanently failed task is
+    retried under a ``:retry-N`` key so the material is never bricked.
     """
     if session.get(User, body.user_id) is None:
         raise HTTPException(status_code=404, detail="user not found")
@@ -190,10 +220,10 @@ def distill(
         )
     ).scalar_one_or_none()
 
-    task = create_task(
+    task = _enqueue_distillation(
         session,
-        "persona_distillation",
-        idempotency.persona_distill(body.user_id, fingerprint),
+        body.user_id,
+        fingerprint,
         {"user_id": body.user_id, "material_fingerprint": fingerprint},
     )
     task_id = task.id
