@@ -1,0 +1,21 @@
+# Build context is this checkout (super-agent/). The mem-persona sibling is
+# passed separately as the named context `mem_persona`; see backend/Dockerfile.
+.git
+.gitignore
+.superpowers
+.impeccable
+.ai_memory
+docs
+backups
+
+backend/.venv
+backend/.pytest_cache
+**/__pycache__
+**/*.pyc
+
+frontend/node_modules
+
+# Never ship secrets; compose injects them at run time.
+.env
+.env.*
+!.env.example

@@ -1,0 +1,14 @@
+# Caddy terminates TLS and is the only public entry point.
+#
+# SITE_ADDRESS comes from .env. A real DNS name gets an automatic Let's
+# Encrypt certificate; "localhost" gets Caddy's internal CA (fine for a local
+# smoke test with `curl -k`).
+#
+# The api container publishes no host port and speaks plain HTTP only inside
+# the compose network. Exposing the API over plain HTTP is a deliberate
+# non-goal: V1 has no auth and object ids are enumerable, so it must never be
+# reachable without TLS.
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+	reverse_proxy api:8000
+}

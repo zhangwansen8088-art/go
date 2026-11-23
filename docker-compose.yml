@@ -1,0 +1,134 @@
+# Super-agent V1 deployment (design §10).
+#
+# Layout requirement: backend/pyproject.toml depends on mem-persona as an
+# editable path dependency (../../记忆与人格蒸馏). That sibling lives OUTSIDE
+# this checkout, so both projects must be checked out side by side:
+#
+#   01-正式项目/
+#   ├── super-agent/          <- this file
+#   └── 记忆与人格蒸馏/        <- mem-persona
+#
+# The main build context stays this directory; the sibling is supplied as the
+# extra named build context `mem_persona` (see backend/Dockerfile). Passing the
+# parent as context instead would work but would ship every neighbouring
+# project (gigabytes) to the daemon.
+#
+# Secrets: read from .env (git-ignored) via env_file. Nothing secret is
+# written here or baked into the image.
+name: super-agent
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+    additional_contexts:
+      mem_persona: ../记忆与人格蒸馏
+  image: super-agent-backend:dev
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    volumes:
+      # Named volume: the database survives container recreation. Back it up
+      # to the host with scripts/backup.sh — a volume is not a backup.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    # AOF on: the queue survives a Redis restart. Delivery is still only
+    # at-least-once — the database row is the authority, not the message.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    # Migrations run before the server starts, so a healthy api implies the
+    # schema exists — that is what worker/relay wait for.
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    # Deliberately NO published port: Caddy terminates TLS and is the only
+    # public entry point. Plain-HTTP exposure of the API is a non-goal (V1 has
+    # no auth and object ids are enumerable).
+
+  worker:
+    <<: *app
+    # One worker service for V1. Design §10 sketches a second consumer for a
+    # `heavy` queue (persona distillation); RedisQueue accepts a name but
+    # nothing routes by task type yet, so a second service would drain an
+    # always-empty list. Split it when the routing exists.
+    command: ["python", "-m", "app.worker_main"]
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        # Not `service_healthy`: the worker already degrades to the database
+        # poll when Redis is unreachable, and must not be held back by it.
+        condition: service_started
+
+  relay:
+    <<: *app
+    # Outbox delivery loop plus the lease-recovery (reaper) loop — design §10
+    # gives both periodic jobs to this process. It is a separate process from
+    # the worker: two independent loops, no shared task-claiming state.
+    command: ["python", "-m", "app.relay_main"]
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  caddy:
+    image: caddy:2-alpine
+    # The only service with published ports. TLS is terminated here and
+    # proxied to api:8000 over the compose network.
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:
