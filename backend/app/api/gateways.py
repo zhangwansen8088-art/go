@@ -43,6 +43,9 @@ router = APIRouter(prefix="/api/gateways", tags=["gateways"])
 
 _PLATFORMS = ("whatsapp", "facebook")
 
+#: Marks OCR'd image messages so a reader can tell them from typed text.
+_IMAGE_PREFIX = "[图片] "
+
 
 class SendRequest(BaseModel):
     to: str
@@ -77,6 +80,28 @@ def _platform(platform: str) -> dict[str, object]:
     if not conf["app_secret"] or not conf["verify_token"]:
         raise HTTPException(status_code=404, detail="gateway not configured")
     return conf
+
+
+def _transcribe_image(message: meta.InboundMessage) -> str | None:
+    """Download an image message and OCR it; ``None`` when that is not possible.
+
+    Images are only usable when an OCR sidecar is configured. The download and
+    the recognition both return ``None`` on failure, which the caller treats as
+    "skip this message" — the delivery still answers 200 so Meta does not retry.
+    """
+    from app import ocr
+
+    if not ocr.is_enabled():
+        return None
+    if message.media_id:
+        image = meta.fetch_whatsapp_media(message.media_id)
+    elif message.media_url:
+        image = meta.fetch_media_url(message.media_url)
+    else:
+        return None
+    if not image:
+        return None
+    return ocr.recognize(image)
 
 
 @router.get("/{platform}/webhook", response_class=PlainTextResponse)
@@ -125,16 +150,33 @@ async def receive_webhook(
         # deployment misconfiguration, not a client error.
         raise HTTPException(status_code=500, detail="gateway source is not configured")
 
-    parsed = [
-        (message, external_id_for(message.happened_at, message.sender_id, message.text))
-        for message in messages
-    ]
+    parsed: list[tuple[meta.InboundMessage, str, str]] = []
+    for message in messages:
+        text = message.text
+        if message.kind == "image":
+            recognized = _transcribe_image(message)
+            if not recognized:
+                logger.info(
+                    "gateway %s: image skipped (OCR unavailable or found no text)",
+                    platform,
+                )
+                continue
+            text = _IMAGE_PREFIX + recognized
+        if not text:
+            continue
+        parsed.append(
+            (
+                message,
+                text,
+                external_id_for(message.happened_at, message.sender_id, text),
+            )
+        )
     existing = _existing_external_ids(
-        session, source.id, {external_id for _, external_id in parsed}
+        session, source.id, {external_id for _, _, external_id in parsed}
     )
     imported = 0
     seen: set[str] = set(existing)
-    for message, external_id in parsed:
+    for message, text, external_id in parsed:
         if external_id in seen:
             continue
         seen.add(external_id)
@@ -142,7 +184,7 @@ async def receive_webhook(
             user_id=source.user_id,
             source_id=source.id,
             sender=message.sender_id,
-            content=message.text,
+            content=text,
             happened_at=message.happened_at,
             external_id=external_id,
             status="received",

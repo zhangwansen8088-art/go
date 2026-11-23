@@ -40,13 +40,21 @@ GRAPH_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
 
 @dataclass(frozen=True)
 class InboundMessage:
-    """One message extracted from a webhook payload."""
+    """One message extracted from a webhook payload.
+
+    Text messages carry ``text``. Image messages carry no text but a
+    ``media_id`` (WhatsApp) or ``media_url`` (Messenger) for the caller to
+    download and OCR; ``kind`` says which.
+    """
 
     sender_id: str
     text: str
     happened_at: datetime
     platform_message_id: str
     sender_name: str | None = None
+    kind: str = "text"
+    media_id: str | None = None
+    media_url: str | None = None
 
 
 def verify_signature(
@@ -102,21 +110,33 @@ def parse_whatsapp(payload: dict) -> list[InboundMessage]:
             for message in value.get("messages") or []:
                 if not isinstance(message, dict):
                     continue
-                # Only text carries something to distill; media, reactions and
-                # status updates are skipped rather than stored as empty rows.
-                text = ((message.get("text") or {}).get("body") or "").strip()
                 sender = str(message.get("from") or "").strip()
-                if not text or not sender:
+                if not sender:
                     continue
-                found.append(
-                    InboundMessage(
-                        sender_id=sender,
-                        text=text,
-                        happened_at=_ts(message.get("timestamp")),
-                        platform_message_id=str(message.get("id") or ""),
-                        sender_name=contacts.get(sender),
-                    )
+                common = dict(
+                    sender_id=sender,
+                    happened_at=_ts(message.get("timestamp")),
+                    platform_message_id=str(message.get("id") or ""),
+                    sender_name=contacts.get(sender),
                 )
+                if message.get("type") == "image":
+                    media_id = str(
+                        (message.get("image") or {}).get("id") or ""
+                    ).strip()
+                    if media_id:
+                        found.append(
+                            InboundMessage(
+                                text="", kind="image", media_id=media_id, **common
+                            )
+                        )
+                    continue
+                # Only text carries something to distill; media other than
+                # images, reactions and status updates are skipped rather
+                # than stored as empty rows.
+                text = ((message.get("text") or {}).get("body") or "").strip()
+                if not text:
+                    continue
+                found.append(InboundMessage(text=text, **common))
     return found
 
 
@@ -136,17 +156,36 @@ def parse_messenger(payload: dict) -> list[InboundMessage]:
                 continue
             text = (message.get("text") or "").strip()
             sender = str((event.get("sender") or {}).get("id") or "").strip()
-            if not text or not sender:
+            if not sender:
                 continue
-            found.append(
-                InboundMessage(
-                    sender_id=sender,
-                    text=text,
-                    happened_at=_ts(event.get("timestamp")),
-                    platform_message_id=str(message.get("mid") or ""),
-                )
+            common = dict(
+                sender_id=sender,
+                happened_at=_ts(event.get("timestamp")),
+                platform_message_id=str(message.get("mid") or ""),
             )
+            if not text:
+                media_url = _image_attachment_url(message)
+                if media_url:
+                    found.append(
+                        InboundMessage(
+                            text="", kind="image", media_url=media_url, **common
+                        )
+                    )
+                continue
+            found.append(InboundMessage(text=text, **common))
     return found
+
+
+def _image_attachment_url(message: dict) -> str | None:
+    for attachment in message.get("attachments") or []:
+        if not isinstance(attachment, dict):
+            continue
+        if attachment.get("type") != "image":
+            continue
+        url = str((attachment.get("payload") or {}).get("url") or "").strip()
+        if url:
+            return url
+    return None
 
 
 def _post_graph(path: str, payload: dict, access_token: str) -> dict:
@@ -194,6 +233,45 @@ def send_messenger(to: str, text: str) -> dict:
         {"recipient": {"id": to}, "message": {"text": text}},
         _settings().facebook_page_access_token or "",
     )
+
+
+def fetch_whatsapp_media(media_id: str) -> bytes | None:
+    """Download a WhatsApp media object (two hops: metadata, then the file)."""
+    token = _settings().whatsapp_access_token or ""
+    if not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        meta_response = httpx.get(
+            f"{GRAPH_BASE}/{media_id}", headers=headers, timeout=20.0
+        )
+        if meta_response.status_code >= 400:
+            logger.warning("media lookup %s returned %s", media_id, meta_response.status_code)
+            return None
+        url = meta_response.json().get("url")
+        if not url:
+            return None
+        blob = httpx.get(url, headers=headers, timeout=30.0)
+    except (httpx.HTTPError, ValueError):
+        logger.warning("media download failed for %s", media_id)
+        return None
+    if blob.status_code >= 400:
+        logger.warning("media fetch %s returned %s", media_id, blob.status_code)
+        return None
+    return blob.content
+
+
+def fetch_media_url(url: str) -> bytes | None:
+    """Download an attachment URL (Messenger hands out CDN links directly)."""
+    try:
+        response = httpx.get(url, timeout=30.0)
+    except httpx.HTTPError:
+        logger.warning("attachment download failed")
+        return None
+    if response.status_code >= 400:
+        logger.warning("attachment download returned %s", response.status_code)
+        return None
+    return response.content
 
 
 def parse_payload(platform: str, raw_body: bytes) -> list[InboundMessage]:

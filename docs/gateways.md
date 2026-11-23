@@ -61,8 +61,24 @@ curl -X POST https://你的域名/api/gateways/whatsapp/send \
 - **WhatsApp 有 24 小时会话窗口**：距对方最后一条消息超过 24 小时，自由文本会被
   拒绝（错误码 131047），需要对方先回一句或改用已审核模板。Messenger 无此限制
 
+## 图片消息（可选，本地 OCR）
+
+默认忽略图片。配置一个本机 OCR 边车后，图片会被识别成文字再入库：
+
+```bash
+./tools/ocr/run.sh                        # 首次会自建 venv，监听 127.0.0.1:8790
+# .env
+OCR_BASE_URL=http://host.docker.internal:8790   # 后端跑在 Docker 里时
+# 或本机直跑后端时：OCR_BASE_URL=http://127.0.0.1:8790
+```
+
+- 用的是 macOS 自带 Vision 框架：离线、免费、无需 API Key，中英文都认
+- 存进事件的内容形如 `[图片] 外婆：明天有雨，记得带伞`
+- 边车没起或识别失败时，这条消息被跳过（webhook 仍回 200，Meta 不会反复重试）
+- 语音不做：本机没有 ASR，需要另装 whisper 或接云端
+
 ## 已知限制
 
-- 只处理文本消息，媒体消息忽略
+- 只处理文本与图片；语音、贴纸等其他媒体忽略
 - 不做消息去重以外的状态同步（已读、删除不会回传）
 - 群聊：WhatsApp 群消息不在 Cloud API 的常规 webhook 覆盖范围内

@@ -91,6 +91,36 @@ def test_whatsapp_payload_skips_media_and_status_updates():
     assert meta.parse_whatsapp(payload) == []
 
 
+def test_whatsapp_image_message_keeps_its_media_id():
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "messages": [
+                                {
+                                    "id": "wamid.img",
+                                    "from": "8521",
+                                    "timestamp": "1700000000",
+                                    "type": "image",
+                                    "image": {"id": "MEDIA-1", "mime_type": "image/jpeg"},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        ],
+    }
+    found = meta.parse_whatsapp(payload)
+    assert len(found) == 1
+    assert found[0].kind == "image"
+    assert found[0].media_id == "MEDIA-1"
+    assert found[0].text == ""
+
+
 def test_messenger_payload_skips_echoes():
     payload = {
         "object": "page",
