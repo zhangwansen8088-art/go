@@ -99,13 +99,22 @@ REAL_MODEL=1 MEM_LLM_MAX_TOKENS=8192 MEM_LLM_TIMEOUT=900 \
   .venv/bin/python -m pytest tests/e2e/test_full_chain.py::test_real_model_analysis_generation_and_distillation -q -s
 ```
 
-**结果：`1 passed in 318.30s (0:05:18)`**，走生产 `Gateway` + 三个真实 workflow（分析 / 生成 / 蒸馏），不是桩。
+**结果：`1 passed in 487.65s (0:08:07)`**（2026-11-23，mem-persona-v2 下复跑，见本节末尾对比），走生产 `Gateway` + 三个真实 workflow（分析 / 生成 / 蒸馏），不是桩。
 
 | 阶段 | 真实产出 | 判断 |
 |---|---|---|
-| 分析 | summary=`询问明天下午三点是否可以见面。` intent=`预约见面` | ✅ 正确、可用 |
-| 生成 | `['可以的，明天下午三点见。', '明天下午三点不太方便，换个时间可以吗？', '好的，具体在哪里见面？']` | ✅ 切题、口吻自然，含一条合理改约，无编造 |
-| 蒸馏 | `version=1 status=ready`，8 条 claim（procedure / interaction×3 / memory×2 / personality×2） | ✅ 可用；claim 均来自真实材料 |
+| 分析 | summary=`张三在询问明天下午三点是否可以见面。` intent=`Meeting request` | ✅ 正确、可用 |
+| 生成 | `['好的，明天下午三点没问题。', '明天下午三点我不太方便，能换个时间吗？', '可以的，我们要约在哪里见面？']` | ✅ 切题、口吻自然，含一条合理改约，无编造 |
+| 蒸馏 | `version=1 status=ready`，6 条 claim（personality×1 / procedure×1 / interaction×2 / memory×2） | ✅ 可用；personality 是概括判断（「追求严谨准确，反感模糊不清的处理方式」），不是原句 |
+
+**跨维度归属改动的效果**（mem-persona-v2，同一材料、同一本地模型）：
+
+| | v1（维度内去重） | v2（跨维度归属） |
+|---|---|---|
+| claim 总数 | 10 | 6 |
+| 「这个账要会算，别糊里糊涂。」 | 同时出现于 procedure / memory / personality | 只在 procedure |
+| personality | 原句照搬（「周末我喜欢去爬山」「这个账要会算」） | 概括判断，无原句 |
+| memory | 4 条，含已属 procedure 的句子 | 2 条事实（张三约明天三点见面 / 周末早上爬山） |
 
 **注意**：该真实模型用例内部通过 `Gateway(..., timeout=900)` 显式设超时（不依赖调用方环境）；`MEM_LLM_TIMEOUT` 现在也确实能读到了（改动 2）。
 
