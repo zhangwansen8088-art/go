@@ -7,16 +7,24 @@ can still pass their own handler.
 
 Transaction shape per task:
 
-1. ``claim_next`` takes the row and the event's "work has begun" transition
-   (``orchestrator.mark_started``, ``received`` → ``analyzing``) is written
-   **in the same transaction**, which is then committed immediately. The
-   claim must be durable: if the process is killed while the handler runs,
-   the row stays ``processing`` with a lease and the reaper brings it back
-   (design §6.5). Putting the event transition here, not in the handler, is
-   what keeps an event ``analyzing`` while its task is ``retrying``: the
-   handler's rollback must not undo it (design §7, rule 1).
-2. The handler runs. It may write workflow results; it must not commit.
-3. On success ``finish.succeed``; on failure the handler's partial writes are
+1. **Find a task.** The queue is read first, but a queue message is only a
+   hint: it can be redelivered, or arrive after another worker already took
+   the row. Ownership always comes from the database — ``claim_by_id`` for a
+   hinted id, and ``claim_next`` as the fallback when the queue read times
+   out. The fallback is not optional: the reaper returns a crashed task to
+   ``retrying`` **without re-queueing it**, so a pure queue consumer would
+   never see those rows again.
+2. ``claim_next``/``claim_by_id`` takes the row and the event's "work has
+   begun" transition (``orchestrator.mark_started``, ``received`` →
+   ``analyzing``) is written **in the same transaction**, which is then
+   committed immediately. The claim must be durable: if the process is
+   killed while the handler runs, the row stays ``processing`` with a lease
+   and the reaper brings it back (design §6.5). Putting the event transition
+   here, not in the handler, is what keeps an event ``analyzing`` while its
+   task is ``retrying``: the handler's rollback must not undo it (design §7,
+   rule 1).
+3. The handler runs. It may write workflow results; it must not commit.
+4. On success ``finish.succeed``; on failure the handler's partial writes are
    rolled back first, then the failure is recorded. One commit at the end
    makes "results + terminal status" (or "no results + retry") atomic.
 
@@ -32,16 +40,25 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.model_gateway import MAX_RETRY_AFTER
 from app.models.task import Task
+from app.queue import DEFAULT_CONSUME_TIMEOUT_SECONDS
 from app.super_agent import orchestrator
 from app.tasks import claim, finish
 
 logger = logging.getLogger(__name__)
+
+
+class Queue(Protocol):
+    """What the worker needs from a queue: one blocking read."""
+
+    def consume(self, timeout_seconds: float) -> int | None: ...
+
 
 #: A 429 must actually pause, even when the provider sends nothing usable.
 #: Without a floor a missing/zero ``retry_after`` makes the task claimable
@@ -57,10 +74,49 @@ def run_task(session: Session, task: Task) -> str | None:
     return orchestrator.run(session, task).result_ref
 
 
+def _claim_one(
+    session: Session,
+    worker_id: str,
+    queue: Queue | None,
+    timeout_seconds: float,
+) -> Task | None:
+    """Obtain one task: queue hint first, database poll as the fallback."""
+    if queue is None:
+        return claim.claim_next(session, worker_id)
+
+    while True:
+        task_id = queue.consume(timeout_seconds)
+        if task_id is None:
+            # Nothing arrived in time. Rows the reaper returned to
+            # ``retrying`` are never re-queued, so this poll is what keeps
+            # them alive; it also drains anything published by a relay that
+            # never reached Redis.
+            return claim.claim_next(session, worker_id)
+
+        task = claim.claim_by_id(session, task_id, worker_id)
+        if task is not None:
+            return task
+
+        # Stale hint: the id was delivered twice, or another worker already
+        # took it. The conditional UPDATE wrote nothing, so end the read
+        # transaction before blocking on the queue again.
+        session.rollback()
+
+
 def process_one(
-    session: Session, worker_id: str, handler: Handler | None = None
+    session: Session,
+    worker_id: str,
+    handler: Handler | None = None,
+    queue: Queue | None = None,
+    *,
+    timeout_seconds: float = DEFAULT_CONSUME_TIMEOUT_SECONDS,
 ) -> bool:
     """Claim and run at most one task; ``True`` if one was handled.
+
+    With ``queue`` set, a task id is read from the queue first and claimed by
+    id; a read timeout falls back to ``claim_next`` so database-only work is
+    still drained. Without a queue the database is polled directly (the
+    pre-queue behaviour, kept for callers and tests).
 
     Returns ``False`` only when nothing was claimable. A task whose handler
     raises is still "handled" (it was failed, parked for a rate limit, or
@@ -68,7 +124,7 @@ def process_one(
     """
     handler = run_task if handler is None else handler
 
-    task = claim.claim_next(session, worker_id)
+    task = _claim_one(session, worker_id, queue, timeout_seconds)
     if task is None:
         return False
 
