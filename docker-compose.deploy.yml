@@ -58,6 +58,12 @@ services:
       - sh
       - -c
       - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # Media sidecars are compose-internal: no ports published, reached by
+    # service name. Both are optional — if one is down its message type is
+    # skipped, never failed.
+    environment:
+      OCR_BASE_URL: http://ocr:8790
+      ASR_BASE_URL: http://asr:8791
     ports:
       - "127.0.0.1:8000:8000"
     mem_limit: 512m
@@ -94,6 +100,24 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+    restart: unless-stopped
+
+  ocr:
+    build:
+      context: deploy/sidecars
+      dockerfile: ocr.Dockerfile
+    image: super-agent-ocr:prod
+    # Tesseract + chi_sim is small and stateless.
+    mem_limit: 384m
+    restart: unless-stopped
+
+  asr:
+    build:
+      context: deploy/sidecars
+      dockerfile: asr.Dockerfile
+    image: super-agent-asr:prod
+    # faster-whisper small int8: ~250 MB weights plus runtime headroom.
+    mem_limit: 1400m
     restart: unless-stopped
 
 volumes:
