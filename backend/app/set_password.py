@@ -26,8 +26,11 @@ def main(argv: list[str]) -> int:
     email = argv[1].strip()
 
     first = getpass.getpass("new password: ")
-    if len(first) < 8:
-        print("password must be at least 8 characters", file=sys.stderr)
+    if len(first) < auth.MIN_PASSWORD_LENGTH:
+        print(
+            f"password must be at least {auth.MIN_PASSWORD_LENGTH} characters",
+            file=sys.stderr,
+        )
         return 2
     if first != getpass.getpass("repeat password: "):
         print("passwords do not match", file=sys.stderr)

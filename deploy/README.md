@@ -1,6 +1,6 @@
 # super-agent 部署（119.28.202.231）
 
-上线日期：2026-11-24　域名：https://zhangwansen.vip（HTTP Basic Auth）
+上线日期：2026-11-24　域名：https://zhangwansen.vip（应用内登录）
 
 ## 布局
 
@@ -28,7 +28,8 @@ ocr/asr 是**媒体边车**：不发布端口，只被 api 通过服务名访问
 完全回退。任一不可用时，对应类型的消息被跳过，webhook 仍回 200。
 
 nginx 站点 `/etc/nginx/sites-available/super-agent` → 反代 8000；
-`/api/gateways/*` 豁免 Basic Auth（网关自带签名/密钥校验），其余全部要登录。
+`/api/gateways/*` 免登录（网关自带签名/密钥校验）；其余 `/api/*` 要登录会话，
+`/api/auth/login` 与 `/api/auth/logout` 除外。静态页面本身公开，数据全在 API 后面。
 
 ## 常用命令
 
@@ -44,9 +45,10 @@ sudo docker compose -f docker-compose.deploy.yml up -d --build   # 更新代码�
 ## 冒烟（期望值）
 
 ```bash
-curl -u max:<密码> https://zhangwansen.vip/health   # 200
-curl              https://zhangwansen.vip/          # 401
-curl              https://max-kefu.com/             # 200（客服回归）
+curl https://zhangwansen.vip/health                  # 200
+curl https://zhangwansen.vip/api/auth/me             # 401（未登录）
+curl https://zhangwansen.vip/                       # 200（登录页）
+curl https://max-kefu.com/                           # 200（客服回归）
 ```
 
 ## 回退
@@ -77,4 +79,5 @@ curl              https://max-kefu.com/             # 200（客服回归）
 - Docker 原先 `disabled`，本次已 `enable --now`（开机自启）
 - 证书由 certbot 管理，续期自动（`systemctl list-timers | grep certbot`）
 - 模型走云端 `deepseek-flash`，`MEM_LLM_REASONING_EFFORT=low`（思考模型不吃光输出预算）
-- V1 无登录：**不能去掉 Basic Auth**，否则 id 可枚举，等于公开所有数据
+- 登录在应用内：`/api/*` 需会话 Cookie；账号在控制台「账号」页创建，
+  首个密码用服务器上的 `python -m app.set_password <email>` 写入

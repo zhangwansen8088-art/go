@@ -1,12 +1,12 @@
-"""User creation endpoint: the missing first link in the chain.
+"""User accounts: create one (optionally with its first password), list them.
 
-The frontend asks for a ``user_id``, but nothing in V1 produced one. This
-endpoint creates the user row the rest of the API presupposes.
+Creating an account is an operator action: the request must carry a session
+(``app.main`` rejects ``/api/*`` without one), and whoever is signed in is
+assumed to be the operator. The new account starts with no data of its own —
+events, memories and persona versions are all keyed by ``user_id``.
 
-**Security note for V1.** There is no authentication: this endpoint is open by
-design so a fresh deployment can be bootstrapped, and it must not be exposed
-to the public internet as it stands (see :mod:`app.main`). Do not combine
-allow-all CORS, no auth and enumerable ids.
+``password`` is optional. With it, the account can sign in immediately; without
+it, the operator sets one later with ``python -m app.set_password``.
 
 ``email`` is unique. A duplicate is a ``409`` rather than a ``500``: the
 pre-check gives the common case a clean answer, and the ``IntegrityError``
@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import get_session
 from app.models.user import User
 
@@ -30,6 +31,8 @@ router = APIRouter(prefix="/api", tags=["users"])
 
 class CreateUserRequest(BaseModel):
     email: str
+    #: Optional first password. Absent means "no password yet".
+    password: str | None = None
 
 
 def _existing_user_id(session: Session, email: str) -> int | None:
@@ -53,10 +56,18 @@ def create_user(
     if not email:
         raise HTTPException(status_code=422, detail="email must not be empty")
 
+    if body.password is not None and len(body.password) < auth.MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=422,
+            detail=f"password must be at least {auth.MIN_PASSWORD_LENGTH} characters",
+        )
+
     if _existing_user_id(session, email) is not None:
         raise HTTPException(status_code=409, detail="email already exists")
 
     user = User(email=email)
+    if body.password:
+        user.password_hash = auth.hash_password(body.password)
     try:
         # A savepoint confines a lost unique race to itself; the session stays
         # usable and the caller gets the same 409 as the pre-check path.
@@ -69,4 +80,24 @@ def create_user(
         ) from None
 
     session.commit()
-    return {"id": user.id, "email": user.email}
+    return {
+        "id": user.id,
+        "email": user.email,
+        "has_password": user.password_hash is not None,
+    }
+
+
+@router.get("/users")
+def list_users(session: Session = Depends(get_session)) -> dict[str, object]:
+    """Every account, newest last. Hashes never leave the database."""
+    rows = session.execute(select(User).order_by(User.id)).scalars().all()
+    return {
+        "users": [
+            {
+                "id": user.id,
+                "email": user.email,
+                "has_password": user.password_hash is not None,
+            }
+            for user in rows
+        ]
+    }
