@@ -73,7 +73,9 @@ def transcribe(data: bytes) -> str:
             beam_size=1,
             initial_prompt="以下是一段普通话对话，使用简体中文。",
         )
-        return "".join(segment.text for segment in segments).strip()
+        text = "".join(segment.text for segment in segments).strip()
+    print(f"asr: {len(text)} chars", file=sys.stderr)
+    return text
 
 
 class Handler(BaseHTTPRequestHandler):

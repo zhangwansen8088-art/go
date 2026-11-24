@@ -28,17 +28,41 @@ PSM = os.environ.get("OCR_PSM", "6")
 
 
 def ocr_image(data: bytes) -> str:
-    with tempfile.NamedTemporaryFile(suffix=".img", delete=True) as handle:
-        handle.write(data)
-        handle.flush()
+    """OCR with a light preprocessing pass.
+
+    Phone screenshots arrive at whatever size the device made them; Tesseract
+    is tuned for ~300 DPI print, so a 2× grayscale upscale measurably beats
+    feeding the raw bytes (it was the difference between noise and a readable
+    line on a real screenshot). ffmpeg is in the image for this one step.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        raw_path = os.path.join(tmp, "in.img")
+        big_path = os.path.join(tmp, "big.png")
+        with open(raw_path, "wb") as handle:
+            handle.write(data)
+        prepared = raw_path
+        try:
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-i", raw_path, "-vf", "scale=iw*2:ih*2,format=gray", big_path],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            prepared = big_path
+        except (subprocess.SubprocessError, OSError):
+            # Preprocessing is best-effort; raw bytes still go to tesseract.
+            pass
         result = subprocess.run(
-            ["tesseract", handle.name, "stdout", "-l", LANGS, "--psm", PSM],
+            ["tesseract", prepared, "stdout", "-l", LANGS, "--psm", PSM],
             capture_output=True,
             timeout=60,
         )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.decode("utf-8", "ignore")[:200])
-    return result.stdout.decode("utf-8", "ignore").strip()
+    text = result.stdout.decode("utf-8", "ignore").strip()
+    print(f"ocr: {len(text)} chars", file=sys.stderr)
+    return text
 
 
 class Handler(BaseHTTPRequestHandler):

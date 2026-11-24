@@ -8,6 +8,8 @@ is served same-origin). Set ``ALLOWED_ORIGINS`` only for a local separate
 static server; do not combine allow-all CORS, no auth and enumerable ids.
 """
 
+import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -46,7 +48,24 @@ def _allowed_origins() -> list[str]:
     ]
 
 
+def _configure_logging() -> None:
+    """Give the API process a root handler at LOG_LEVEL.
+
+    uvicorn configures only its own loggers. Without this, every application
+    ``logger.info`` — the gateway delivery lines included — was swallowed at
+    the default WARNING level, which made a live gateway impossible to debug
+    from ``docker logs``.
+    """
+    if logging.getLogger().handlers:
+        return
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(levelname)s %(name)s %(message)s",
+    )
+
+
 def create_app() -> FastAPI:
+    _configure_logging()
     app = FastAPI(title="Super-agent API")
     origins = _allowed_origins()
     if origins:

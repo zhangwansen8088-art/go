@@ -2,7 +2,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY ocr_server.py /app/ocr_server.py
