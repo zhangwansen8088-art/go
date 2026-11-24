@@ -1884,6 +1884,10 @@
       '<span class="sub" id="chat-sub"></span>' +
       '<span class="sub" id="chat-poll"></span></div>' +
       '<div id="chat-thread-body"><div class="empty">左侧选一个人开始。</div></div>' +
+      '<div class="composer" id="composer" hidden>' +
+      '<textarea id="composer-text" rows="2" placeholder="自己写一条发过去…"></textarea>' +
+      '<button id="composer-send" class="btn primary" type="button">发送</button>' +
+      "</div>" +
       "</section>" +
       "</div>";
 
@@ -1891,6 +1895,7 @@
       loadConversations();
       if (state.chat.sender) loadThread();
     });
+    $("#composer-send").addEventListener("click", sendCompose);
 
     loadConversations();
     if (state.chat.sender) {
@@ -1972,6 +1977,8 @@
     const sub = $("#chat-sub");
     if (title) title.textContent = state.chat.sender;
     if (sub) sub.textContent = state.chat.platform;
+    const composer = $("#composer");
+    if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
     body.innerHTML = '<div class="empty">加载中…</div>';
 
     let events;
@@ -2094,6 +2101,27 @@
       btn.disabled = false;
       btn.textContent = "发送";
       showBanner("发送失败：" + err.message, "error");
+    }
+  }
+
+  async function sendCompose() {
+    const box = $("#composer-text");
+    if (!box) return;
+    const text = box.value.trim();
+    if (!text) return;
+    const button = $("#composer-send");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/gateways/" + state.chat.platform + "/send", {
+        method: "POST",
+        json: { to: state.chat.sender, text: text },
+      });
+      box.value = "";
+      showBanner("已发送：" + text, "success", 4000);
+    } catch (err) {
+      showBanner("发送失败：" + err.message, "error");
+    } finally {
+      if (button) button.disabled = false;
     }
   }
 
