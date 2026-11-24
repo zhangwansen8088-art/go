@@ -222,7 +222,18 @@ async def receive_webhook(
             (
                 message,
                 text,
-                external_id_for(message.happened_at, message.sender_id, text),
+                external_id_for(
+                    message.happened_at,
+                    # A group message is identified by speaker *and* group: the
+                    # same person saying the same thing in two chats, or in a
+                    # chat and a DM, are different messages.
+                    (
+                        f"{message.sender_id}@{message.chat_id}"
+                        if message.chat_id
+                        else message.sender_id
+                    ),
+                    text,
+                ),
             )
         )
     existing = _existing_external_ids(
@@ -238,6 +249,8 @@ async def receive_webhook(
             user_id=source.user_id,
             source_id=source.id,
             sender=message.sender_id,
+            chat_id=message.chat_id,
+            chat_title=message.chat_title,
             content=text,
             happened_at=message.happened_at,
             external_id=external_id,

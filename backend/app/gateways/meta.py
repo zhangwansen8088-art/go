@@ -55,6 +55,10 @@ class InboundMessage:
     kind: str = "text"
     media_id: str | None = None
     media_url: str | None = None
+    #: Set when the message was said in a group/chat rather than to the sender
+    #: directly; replies must go here, not to ``sender_id``.
+    chat_id: str | None = None
+    chat_title: str | None = None
 
 
 def verify_signature(

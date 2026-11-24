@@ -54,7 +54,7 @@
     expandedVersions: new Set(),
     versionDetailHtml: new Map(),
     usageMonth: null, // { year, month } — UTC month shown in the usage panel
-    chat: { sender: null, platform: null },
+    chat: { key: null, display: null, isGroup: false, platform: null },
   };
 
   /* ---------- tiny helpers ---------- */
@@ -1958,13 +1958,13 @@
 
     $("#chat-refresh").addEventListener("click", function () {
       loadConversations();
-      if (state.chat.sender) loadThread();
+      if (state.chat.key) loadThread();
     });
     $("#composer-send").addEventListener("click", sendCompose);
 
     loadConversations();
-    if (state.chat.sender) {
-      $("#chat-title").textContent = state.chat.sender;
+    if (state.chat.key) {
+      $("#chat-title").textContent = state.chat.display || state.chat.key;
       loadThread();
     }
     startTimer(
@@ -1998,12 +1998,16 @@
     }
     box.innerHTML = rows
       .map(function (row) {
-        const active = state.chat.sender === row.sender ? " active" : "";
+        const active = state.chat.key === row.key ? " active" : "";
         return (
-          '<button class="conv' + active + '" type="button" data-sender="' +
-          esc(row.sender) + '" data-platform="' + esc(row.platform) +
+          '<button class="conv' + active + '" type="button" data-key="' +
+          esc(row.key) + '" data-display="' + esc(row.display) +
+          '" data-group="' + (row.is_group ? "1" : "0") +
+          '" data-platform="' + esc(row.platform) +
           '" data-count="' + row.count + '">' +
-          '<span class="conv-top"><strong>' + esc(row.sender) + "</strong>" +
+          '<span class="conv-top"><strong>' + esc(row.display) +
+          (row.is_group ? ' <span class="conv-group">群</span>' : "") +
+          "</strong>" +
           '<span class="conv-platform">' + esc(row.platform) + "</span></span>" +
           '<span class="conv-preview">' + esc(row.last_preview) + "</span>" +
           '<span class="conv-meta">' + row.count + " 条 · " +
@@ -2015,7 +2019,9 @@
     $$(".conv", box).forEach(function (el) {
       el.addEventListener("click", function () {
         state.chat = {
-          sender: el.dataset.sender,
+          key: el.dataset.key,
+          display: el.dataset.display,
+          isGroup: el.dataset.group === "1",
           platform: el.dataset.platform,
           count: Number(el.dataset.count) || 0,
         };
@@ -2026,8 +2032,8 @@
     // A new message in the open thread must show up without a manual click,
     // but re-rendering the thread on every tick would wipe the reply
     // candidates the user is looking at — so only reload when the count moved.
-    if (state.chat.sender) {
-      const mine = rows.find((row) => row.sender === state.chat.sender);
+    if (state.chat.key) {
+      const mine = rows.find((row) => row.key === state.chat.key);
       if (mine && Number(mine.count) !== state.chat.count) {
         state.chat.count = Number(mine.count);
         loadThread();
@@ -2040,7 +2046,7 @@
     if (!body) return;
     const title = $("#chat-title");
     const sub = $("#chat-sub");
-    if (title) title.textContent = state.chat.sender;
+    if (title) title.textContent = state.chat.display || state.chat.key;
     if (sub) sub.textContent = state.chat.platform;
     const composer = $("#composer");
     if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
@@ -2048,11 +2054,11 @@
 
     let events;
     try {
+      const scope = state.chat.isGroup
+        ? "&chat_id=" + encodeURIComponent(state.chat.key)
+        : "&sender=" + encodeURIComponent(state.chat.key);
       events = await api(
-        "/api/events?user_id=" +
-          encodeURIComponent(state.userId) +
-          "&sender=" +
-          encodeURIComponent(state.chat.sender)
+        "/api/events?user_id=" + encodeURIComponent(state.userId) + scope
       );
     } catch (err) {
       body.innerHTML = '<div class="empty">读取失败：' + esc(err.message) + "</div>";
@@ -2158,7 +2164,7 @@
     try {
       await api("/api/gateways/" + state.chat.platform + "/send", {
         method: "POST",
-        json: { to: state.chat.sender, text: text },
+        json: { to: state.chat.key, text: text },
       });
       btn.textContent = "已发送";
       showBanner("已发送到 " + state.chat.platform + "：" + text, "success", 4000);
@@ -2179,7 +2185,7 @@
     try {
       await api("/api/gateways/" + state.chat.platform + "/send", {
         method: "POST",
-        json: { to: state.chat.sender, text: text },
+        json: { to: state.chat.key, text: text },
       });
       box.value = "";
       showBanner("已发送：" + text, "success", 4000);

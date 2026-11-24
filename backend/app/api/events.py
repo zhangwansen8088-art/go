@@ -281,6 +281,7 @@ def list_events(
     user_id: int,
     status: str | None = None,
     sender: str | None = None,
+    chat_id: str | None = None,
     limit: int = Query(200, ge=1, le=1000),
     session: Session = Depends(get_session),
 ) -> list[dict[str, object]]:
@@ -296,10 +297,12 @@ def list_events(
     )
     if status is not None:
         stmt = stmt.where(Event.status == status)
-    if sender is not None:
-        # The conversation view reads one counterpart's thread; the index on
-        # (user_id) plus this equality is enough at this scale.
-        stmt = stmt.where(Event.sender == sender)
+    if chat_id is not None:
+        # A group thread: the conversation is the group, not the speaker.
+        stmt = stmt.where(Event.chat_id == chat_id)
+    elif sender is not None:
+        # A private thread: the sender *is* the conversation.
+        stmt = stmt.where(Event.sender == sender, Event.chat_id.is_(None))
     stmt = stmt.order_by(Event.happened_at.desc(), Event.id.desc()).limit(limit)
     events = session.execute(stmt).scalars().all()
 
@@ -323,6 +326,8 @@ def list_events(
                 "source_id": event.source_id,
                 "happened_at": event.happened_at,
                 "sender": event.sender,
+                "chat_id": event.chat_id,
+                "chat_title": event.chat_title,
                 "content_preview": preview,
                 # The preview clips at 160 chars; a chat thread needs the
                 # whole message.

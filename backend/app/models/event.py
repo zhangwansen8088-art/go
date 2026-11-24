@@ -42,6 +42,11 @@ class Event(Base):
         TIMESTAMP(timezone=True), nullable=False
     )
     sender: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The conversation this message belongs to when it is not the sender's
+    #: private chat (a Telegram group, say). NULL means "sender is the chat".
+    chat_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Human-readable name of that conversation (the group title).
+    chat_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("'received'")

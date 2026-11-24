@@ -66,12 +66,17 @@ def parse_update(payload: dict) -> list[InboundMessage]:
     if not isinstance(message, dict) or not message:
         return []
 
+    chat_obj = message.get("chat") or {}
+    chat_type = chat_obj.get("type")
+    chat_id = chat_obj.get("id")
     sender = (message.get("from") or {}).get("id")
-    chat = (message.get("chat") or {}).get("id")
     # Group messages carry the sender; channel posts only carry the chat.
-    sender_id = str(sender or chat or "").strip()
+    sender_id = str(sender or chat_id or "").strip()
     if not sender_id:
         return []
+    # In a group the conversation is the group, not the person who typed: a
+    # reply must land there, and two groups must not merge into one thread.
+    is_group = chat_type in ("group", "supergroup", "channel")
     name = " ".join(
         part
         for part in (
@@ -87,6 +92,8 @@ def parse_update(payload: dict) -> list[InboundMessage]:
         ),
         platform_message_id=str(message.get("message_id") or ""),
         sender_name=name,
+        chat_id=str(chat_id) if is_group and chat_id is not None else None,
+        chat_title=(chat_obj.get("title") if is_group else None),
     )
 
     text = (message.get("text") or "").strip()

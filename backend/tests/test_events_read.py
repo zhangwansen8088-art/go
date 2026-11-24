@@ -585,7 +585,8 @@ def test_conversations_group_by_sender_newest_first(client):
 
     body = client.get("/api/conversations", params={"user_id": ids.user_id}).json()
 
-    assert [row["sender"] for row in body] == ["阿明", "阿强"]
+    assert [row["key"] for row in body] == ["阿明", "阿强"]
+    assert body[0]["display"] == "阿明" and body[0]["is_group"] is False
     first = body[0]
     assert first["count"] == 2
     assert first["last_preview"] == "晚"
@@ -604,3 +605,57 @@ def test_conversations_skip_deleted_events(client):
 
     assert body[0]["count"] == 1
     assert body[0]["last_preview"] == "活的"
+
+
+def test_a_group_is_its_own_conversation(client):
+    """One person in a group and in a DM is two conversations, not one."""
+    ids = _make_user_source("grp")
+    now = datetime.now(timezone.utc)
+    _make_event(ids.user_id, ids.source_id, sender="42", content="群里说的话",
+                status="ready", happened_at=now)
+    _make_event(ids.user_id, ids.source_id, sender="42", content="私聊的话",
+                status="ready", happened_at=now - timedelta(minutes=5))
+    # Mark the first one as having come from a group.
+    from app.db import SessionLocal
+    from app.models.event import Event
+    from sqlalchemy import select
+
+    with SessionLocal() as session:
+        event = session.execute(
+            select(Event).where(Event.content == "群里说的话")
+        ).scalar_one()
+        event.chat_id = "-1001234"
+        event.chat_title = "家庭群"
+        session.commit()
+
+    body = client.get("/api/conversations", params={"user_id": ids.user_id}).json()
+    keys = [row["key"] for row in body]
+    assert keys == ["-1001234", "42"]
+    group = body[0]
+    assert group["display"] == "家庭群" and group["is_group"] is True
+    assert body[1]["is_group"] is False
+
+
+def test_events_can_be_filtered_by_chat(client):
+    ids = _make_user_source("grpfilter")
+    now = datetime.now(timezone.utc)
+    group_event = _make_event(ids.user_id, ids.source_id, sender="42",
+                              content="群里的", status="ready", happened_at=now)
+    _make_event(ids.user_id, ids.source_id, sender="42", content="私聊的",
+                status="ready", happened_at=now)
+    from app.db import SessionLocal
+    from app.models.event import Event
+
+    with SessionLocal() as session:
+        session.get(Event, group_event).chat_id = "-1009999"
+        session.commit()
+
+    grouped = client.get(
+        "/api/events", params={"user_id": ids.user_id, "chat_id": "-1009999"}
+    ).json()
+    assert [row["content"] for row in grouped] == ["群里的"]
+
+    private = client.get(
+        "/api/events", params={"user_id": ids.user_id, "sender": "42"}
+    ).json()
+    assert [row["content"] for row in private] == ["私聊的"]

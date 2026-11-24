@@ -106,3 +106,37 @@ def test_send_posts_to_send_message(monkeypatch):
     telegram.send_text("42", "hi")
     assert captured["url"].endswith("/botT/sendMessage")
     assert captured["json"] == {"chat_id": "42", "text": "hi"}
+
+
+def test_group_message_carries_the_chat_not_just_the_speaker():
+    payload = {
+        "update_id": 9,
+        "message": {
+            "message_id": 30,
+            "date": 1700000000,
+            "from": {"id": 42, "first_name": "小明"},
+            "chat": {"id": -1001234, "type": "supergroup", "title": "家庭群"},
+            "text": "晚上吃什么",
+        },
+    }
+    found = telegram.parse_update(payload)
+    assert len(found) == 1
+    message = found[0]
+    assert message.sender_id == "42"
+    assert message.chat_id == "-1001234"
+    assert message.chat_title == "家庭群"
+
+
+def test_private_message_has_no_separate_chat():
+    payload = {
+        "update_id": 10,
+        "message": {
+            "message_id": 31,
+            "date": 1700000000,
+            "from": {"id": 42, "first_name": "小明"},
+            "chat": {"id": 42, "type": "private"},
+            "text": "在吗",
+        },
+    }
+    found = telegram.parse_update(payload)
+    assert found[0].chat_id is None and found[0].chat_title is None
