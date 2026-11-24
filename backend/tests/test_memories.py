@@ -1163,3 +1163,37 @@ def test_approved_memories_are_listed(client, session):
 
     assert [row["content"] for row in body] == ["阿明通常在周末回老家看外婆"]
     assert body[0]["id"] > 0
+
+
+def test_an_empty_answer_is_retried_once_before_giving_up(
+    alembic_runner, session, monkeypatch
+):
+    """Empty must not silently drop a real memory.
+
+    A live run produced an empty answer for a message that did name a durable
+    fact (a business trip). One retry recovers it; the workflow only treats
+    empty as "nothing to remember" when the retry is empty too.
+    """
+    alembic_runner.upgrade("head")
+    user, event = _seed_user_with_event(session)
+    feedback = _seed_feedback(session, event)
+    task = _make_task(session, feedback)
+    session.commit()
+
+    calls = {"n": 0}
+
+    def flaky(system, user_prompt):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise model_gateway.EmptyCompletion("empty content")
+        return _result({"memory": "阿明下周三去深圳出差三天", "source_event_ids": [event.id]})
+
+    monkeypatch.setattr(model_gateway, "generate", flaky)
+
+    outcome = orchestrator.run(session, task)
+    session.commit()
+
+    assert calls["n"] == 2
+    proposals = session.execute(select(MemoryProposal)).scalars().all()
+    assert [p.content for p in proposals] == ["阿明下周三去深圳出差三天"]
+    assert outcome.details.proposal_ids == [proposals[0].id]

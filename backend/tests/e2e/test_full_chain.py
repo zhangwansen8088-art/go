@@ -134,7 +134,7 @@ class FakeModelServer:
             return "analysis"
         if system.startswith("You draft replies"):
             return "reply"
-        if system.startswith("You maintain long-term memory"):
+        if system.startswith("你在为用户维护长期记忆"):
             return "proposal"
         if "矛盾检测器" in system:
             return "distill_conflicts"

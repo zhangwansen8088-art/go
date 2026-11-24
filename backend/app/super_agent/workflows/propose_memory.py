@@ -46,14 +46,26 @@ from app.tasks import idempotency
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
-    "You maintain long-term memory for the assistant's user. Given one chat "
-    "message and how the user chose to answer it, extract at most one durable, "
-    "user-specific fact or preference that is worth remembering later. Return "
-    "JSON only, no prose and no code fences, with exactly these keys: "
-    '"memory" (one concise sentence in the user\'s own language, or null when '
-    'nothing is worth remembering) and "source_event_ids" (an array of the '
-    "event ids that support it). Do not invent facts that are not supported "
-    "by the input."
+    "你在为用户维护长期记忆。输入是一条聊天消息，以及用户最终选择了怎样的回复。\n"
+    "判断标准只有一条：这件事以后回消息时还会用得上吗？只有「会」才写进记忆。\n"
+    "\n"
+    "值得记（举例，不是清单）：\n"
+    "- 对方的稳定信息：称呼、家庭关系、工作、住处、身体状况、忌口与偏好；\n"
+    "- 长期的习惯与偏好：「他周末一般回老家看外婆」「她不吃辣」；\n"
+    "- 已经定下、之后会反复引用的计划或约定：「下周三去深圳出差三天」；\n"
+    "- 回复里体现出的用户自己的偏好。\n"
+    "\n"
+    "不值得记（返回 null）：\n"
+    "- 一次性的寒暄、确认、道谢；\n"
+    "- 说完就过去的安排：「明天三点见」；\n"
+    "- 没有具体事实的情绪发泄；\n"
+    "- 只是把原话复述一遍，没有任何抽象。\n"
+    "\n"
+    "输出必须是一个 JSON 对象，只有两种形态：\n"
+    '{"memory": "一句中文结论，第三人称，包含具体信息", "source_event_ids": [支持它的事件 id]}\n'
+    '{"memory": null, "source_event_ids": []}\n'
+    "\n"
+    "规则：事实必须来自输入，不得编造；宁缺勿滥，但对方身上稳定的信息不要漏。"
 )
 
 _IDEMPOTENCY_PREFIX = "memory-proposal:"
@@ -220,6 +232,18 @@ def run(session: Session, task: Task) -> ProposalResult:
                 build_user_prompt(feedback, event),
             )
         except model_gateway.EmptyCompletion:
+            # One retry before treating empty as "nothing to remember": a real
+            # model sometimes returns nothing for a message that does carry a
+            # durable fact, and dropping it silently would lose the memory.
+            logger.info("memory proposal returned empty; retrying once")
+            try:
+                result = model_gateway.generate(
+                    SYSTEM_PROMPT,
+                    build_user_prompt(feedback, event),
+                )
+            except model_gateway.EmptyCompletion:
+                result = None
+        if result is None:
             # For this workflow an empty answer means exactly what
             # {"memory": null} means: nothing worth remembering. Empty is
             # retryable at the gateway, so letting it through burned three
