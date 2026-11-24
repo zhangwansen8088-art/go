@@ -591,5 +591,17 @@
       "never_do_again": "判断「第三方没投递」前，先查数据库有没有该来源的事件、日志窗口是否覆盖这段时间、以及自己是否往同一路径发过测试请求；三者都可能造成假结论。",
       "reusable": "WhatsApp Cloud API 接入的完整清单：WABA 订阅 + 应用层 subscriptions（object/fields）+ 回调验证 + 号码属于该 WABA + token 完整；缺任何一项都表现为「静默无投递」。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T21:16:41.412456+00:00",
+    "task_description": "接入 Messenger 并跑通收发（收：主页收到「你好😄」；发：回消息返回 message_id）",
+    "detours_and_failures": [
+      "用 Page token 调 POST /{page}/subscribed_apps 返回 success，但读回来报缺 pages_manage_metadata，实际并未生效。",
+      "最终靠 Meta 后台「Messenger → 设置 → Webhooks 订阅 → 添加订阅」用界面完成，投递立刻正常。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "第三方 API 返回 success 不等于生效：能用 GET 读回来核对的必须核对；读不了的（权限不足）要明确说「未确认」。",
+      "reusable": "Messenger 接入清单：应用层 subscriptions(object=page, fields=messages) + 主页在后台订阅 + 账号是应用管理员 + PAGE token 含 pages_messaging。"
+    }
   }
 ]
