@@ -81,39 +81,72 @@ def verify_password(password: str, stored: str | None) -> bool:
     return hmac.compare_digest(digest.hex(), digest_hex)
 
 
-def issue_session(user_id: int) -> str:
-    """``v1.<uid>.<expires>.<sig>`` — the signature covers the first three."""
+def issue_session(user_id: int, session_version: int = 0) -> str:
+    """``v2.<uid>.<generation>.<expires>.<sig>`` — the signature covers the first four."""
     if not is_configured():
         raise RuntimeError("AUTH_SECRET is not set; cannot issue sessions")
     expires = int(time.time()) + SESSION_TTL_SECONDS
-    payload = f"v1.{user_id}.{expires}"
+    payload = f"v2.{user_id}.{session_version}.{expires}"
     signature = hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}.{signature}"
 
 
-def read_session(token: str | None) -> int | None:
-    """The user id behind a valid, unexpired cookie; ``None`` otherwise."""
+def read_session(token: str | None) -> tuple[int, int] | None:
+    """``(user_id, session_version)`` behind a valid cookie, else ``None``.
+
+    Cookies minted before generations existed (``v1``) are read as generation
+    0, which is the value every user starts with — so this change signs nobody
+    out, and the first password change ends those cookies like any other.
+    """
     if not token or not is_configured():
         return None
     parts = token.split(".")
-    if len(parts) != 4 or parts[0] != "v1":
+    if len(parts) == 5 and parts[0] == "v2":
+        payload = ".".join(parts[:4])
+        signature = parts[4]
+    elif len(parts) == 4 and parts[0] == "v1":
+        payload = ".".join(parts[:3])
+        signature = parts[3]
+    else:
         return None
-    payload = ".".join(parts[:3])
     expected = hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, parts[3]):
+    if not hmac.compare_digest(expected, signature):
         return None
     try:
-        user_id = int(parts[1])
-        expires = int(parts[2])
+        if len(parts) == 5:
+            user_id, version, expires = int(parts[1]), int(parts[2]), int(parts[3])
+        else:
+            user_id, version, expires = int(parts[1]), 0, int(parts[2])
     except ValueError:
         return None
     if expires < time.time():
         return None
-    return user_id
+    return user_id, version
 
 
 def session_user_id(request: Request) -> int | None:
-    return read_session(request.cookies.get(SESSION_COOKIE))
+    """The signed-in user, or ``None`` if the cookie is stale.
+
+    The cookie proves what it claims; the database decides whether that claim
+    is still current. A password change bumps ``session_version``, so every
+    cookie issued before it stops matching here.
+    """
+    claims = read_session(request.cookies.get(SESSION_COOKIE))
+    if claims is None:
+        return None
+    user_id, version = claims
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models.user import User
+
+    with SessionLocal() as session:
+        current = session.execute(
+            select(User.session_version).where(User.id == user_id)
+        ).scalar_one_or_none()
+    if current is None or current != version:
+        return None
+    return user_id
 
 
 def require_user(request: Request) -> int:

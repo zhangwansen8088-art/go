@@ -16,11 +16,23 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import auth
+from app import auth, login_limits
 from app.db import get_session
 from app.models.user import User
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        token,
+        max_age=auth.SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
 
 
 class LoginRequest(BaseModel):
@@ -37,24 +49,27 @@ def login(
 ) -> dict[str, object]:
     if not auth.is_configured():
         raise HTTPException(status_code=503, detail="login is not configured")
+
+    client = login_limits.client_key(request)
+    if login_limits.is_blocked(client):
+        raise HTTPException(
+            status_code=429,
+            detail="too many failed attempts; try again later",
+            headers={"Retry-After": str(login_limits.retry_after(client))},
+        )
+
     user = session.execute(
         select(User).where(User.email == body.email.strip())
     ).scalar_one_or_none()
     # One message for both cases: "no such email" and "wrong password" must not
     # be distinguishable to someone guessing.
     if user is None or not auth.verify_password(body.password, user.password_hash):
+        login_limits.record_failure(client)
         raise HTTPException(status_code=401, detail="email or password is wrong")
 
-    token = auth.issue_session(user.id)
-    response.set_cookie(
-        auth.SESSION_COOKIE,
-        token,
-        max_age=auth.SESSION_TTL_SECONDS,
-        httponly=True,
-        samesite="lax",
-        secure=request.url.scheme == "https",
-        path="/",
-    )
+    login_limits.clear(client)
+    token = auth.issue_session(user.id, user.session_version)
+    _set_session_cookie(response, request, token)
     return {"user_id": user.id, "email": user.email}
 
 
@@ -73,12 +88,17 @@ class ChangePasswordRequest(BaseModel):
 def change_password(
     body: ChangePasswordRequest,
     request: Request,
+    response: Response,
     session: Session = Depends(get_session),
 ) -> dict[str, bool]:
     """Change the signed-in account's own password.
 
     The old password is required even though the cookie already proves the
     session: a stolen cookie should not be enough to lock the owner out.
+
+    The session generation is bumped, which ends every other session; this
+    device is handed a fresh cookie so the person who made the change stays
+    signed in.
     """
     user_id = auth.require_user(request)
     if len(body.new_password) < auth.MIN_PASSWORD_LENGTH:
@@ -91,7 +111,11 @@ def change_password(
         raise HTTPException(status_code=401, detail="current password is wrong")
 
     user.password_hash = auth.hash_password(body.new_password)
+    user.session_version = (user.session_version or 0) + 1
     session.commit()
+    _set_session_cookie(
+        response, request, auth.issue_session(user.id, user.session_version)
+    )
     return {"changed": True}
 
 

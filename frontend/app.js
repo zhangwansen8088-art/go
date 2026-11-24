@@ -1850,7 +1850,13 @@
       await bootstrapSession();
     } catch (err) {
       if (button) button.disabled = false;
-      setMsg("login-msg", err.message || "登录失败", "error");
+      setMsg(
+        "login-msg",
+        err.status === 429
+          ? "尝试次数太多，请过几分钟再试。"
+          : err.message || "登录失败",
+        "error"
+      );
     }
   }
 
