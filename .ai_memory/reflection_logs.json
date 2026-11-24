@@ -538,5 +538,18 @@
       "never_do_again": "分两次调用：先 git checkout -b，再 git commit。这在同一份反思日志里已经是第二次记录，说明只写不练没用，必须形成动作级检查（命令里看到 commit 就先确认当前分支）。",
       "reusable": "轮询类验证不要比较前后计数——两次观测之间轮询可能已经跑过；要验证的是「无人工操作时数据自己出现」，用一次操作 + 观察出现即可。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T14:53:29.920469+00:00",
+    "task_description": "线上接入 Telegram：建用户/数据源、配 webhook、验证真实消息入库与分析",
+    "detours_and_failures": [
+      "以为没有收到消息，实际是查错了 user_id：库里早已有用户 id=1（主人自己新建的），我另建了 id=2 并用它查询，看到 0 条。",
+      "写 .env 的 ssh 命令被权限层以 Credential Materialization 拒绝，改为由主人手动执行——这是正确的边界，没有绕。",
+      "「收到但解析 0 条」当时日志无痕，只能靠猜；已补日志并在随后部署。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "排查线上数据前先查清实体归属（SELECT id FROM users/data_sources），不要假设自己刚建的 id 就是实际在用的 id。",
+      "reusable": "第三方 webhook 接好后，第一件要验的不是「有没有 200」，而是「有没有数据」；两者不一致时先看实体归属与解析层日志。"
+    }
   }
 ]
