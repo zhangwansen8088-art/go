@@ -44,6 +44,8 @@ def main(argv: list[str]) -> int:
             print(f"no user with email {email!r}", file=sys.stderr)
             return 1
         user.password_hash = auth.hash_password(first)
+        # An operator reset also ends every signed-in session.
+        user.session_version = (user.session_version or 0) + 1
         session.commit()
         print(f"password set for {email} (user_id={user.id})")
     return 0

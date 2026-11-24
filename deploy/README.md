@@ -81,3 +81,9 @@ curl https://max-kefu.com/                           # 200（客服回归）
 - 模型走云端 `deepseek-flash`，`MEM_LLM_REASONING_EFFORT=low`（思考模型不吃光输出预算）
 - 登录在应用内：`/api/*` 需会话 Cookie；账号在控制台「账号」页创建，
   首个密码用服务器上的 `python -m app.set_password <email>` 写入
+- 改密码（含 `set_password` 重置）会把 `users.session_version` 加一，
+  其它设备上的旧 Cookie 立即失效；改密码的这台会拿到新 Cookie 保持登录
+- 登录失败限速在 API 进程内存里：同一 IP 15 分钟内错 5 次即 429（带
+  `Retry-After`）。API 重启会清零；多副本部署时各副本各算各的
+- 客户端 IP 取 nginx 设置的 `X-Real-IP`；不读 `X-Forwarded-For` 的首项，
+  那是客户端自己填的

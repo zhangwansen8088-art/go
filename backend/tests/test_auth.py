@@ -65,9 +65,10 @@ def test_session_token_round_trip_and_tampering(database_url, monkeypatch):
 
     monkeypatch.setattr(settings, "auth_secret", "test-secret-0123456789", raising=False)
     token = auth.issue_session(7)
-    assert auth.read_session(token) == 7
+    assert auth.read_session(token) == (7, 0)
+    assert auth.read_session(auth.issue_session(7, 3)) == (7, 3)
     # Flip one character of the payload: the signature no longer matches.
-    tampered = token.replace("v1.7.", "v1.8.")
+    tampered = token.replace("v2.7.0.", "v2.8.0.")
     assert auth.read_session(tampered) is None
     assert auth.read_session(None) is None
 
