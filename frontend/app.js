@@ -44,8 +44,8 @@
     userId: readSaved(USER_KEY),
     view: "events",
     detailEventId: null,
-    timers: { events: null, detail: null, persona: null },
-    pollStarted: { events: null, detail: null, persona: null }, // cap long polls
+    timers: { events: null, detail: null, persona: null, chat: null },
+    pollStarted: { events: null, detail: null, persona: null, chat: null }, // cap long polls
     busy: { events: false, detail: false, persona: false },
     candidateToken: 0, // bumping this cancels an in-flight candidate poll
     personaWait: null, // { started, taskId, versionId, fingerprint }
@@ -180,10 +180,12 @@
     stopTimer("events", "events-poll");
     stopTimer("detail", "detail-poll");
     stopTimer("persona", "persona-poll");
+    stopTimer("chat", "chat-poll");
     state.candidateToken += 1;
     state.pollStarted.events = null;
     state.pollStarted.detail = null;
     state.pollStarted.persona = null;
+    state.pollStarted.chat = null;
   }
 
   /* ---------- HTTP ---------- */
@@ -1306,12 +1308,58 @@
       '<p class="hint">这些是从你的聊天里整理出的候选记忆。批准后会写入长期记忆，并在之后的回复里被当作已知事实使用；拒绝则不保存，同样的内容日后还可以再被提出。</p>' +
       '<div id="memories-msg" class="msg"></div>' +
       '<div id="memory-list" class="version-list"><div class="empty">加载中…</div></div>' +
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>已批准的记忆</h2>' +
+      '<span class="sub" id="approved-count"></span>' +
+      '<button id="refresh-approved" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">这些是系统目前真正记得的内容，会参与之后的回复生成。批准=进入这里，不再需要其它步骤。</p>' +
+      '<div id="approved-list" class="version-list"><div class="empty">加载中…</div></div>' +
       "</section>";
 
     $("#refresh-memories").addEventListener("click", function () {
       loadMemories();
     });
+    $("#refresh-approved").addEventListener("click", function () {
+      loadApprovedMemories();
+    });
     loadMemories();
+    loadApprovedMemories();
+  }
+
+  async function loadApprovedMemories() {
+    if (!requireUserId()) return;
+    const list = $("#approved-list");
+    const count = $("#approved-count");
+    if (!list) return;
+
+    let memories;
+    try {
+      memories = await api(
+        "/api/memories?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      list.innerHTML =
+        '<div class="empty">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (count) count.textContent = memories.length ? memories.length + " 条" : "";
+    if (!memories.length) {
+      list.innerHTML =
+        '<div class="empty">还没有已批准的记忆。上面批准一条后这里会出现。</div>';
+      return;
+    }
+    list.innerHTML = memories
+      .map(function (memory) {
+        return (
+          '<div class="version"><div class="memory-text">' +
+          esc(memory.content) + "</div>" +
+          '<div class="version-meta"><span>批准于 ' +
+          esc(fmtTime(memory.approved_at)) + "</span>" +
+          '<span>证据 ' + (memory.source_event_ids || []).length + " 条</span></div></div>"
+        );
+      })
+      .join("");
   }
 
   async function loadMemories() {
@@ -1712,6 +1760,13 @@
       return '<div class="empty">该版本没有结论（claims 为空）。</div>';
     }
     const order = ["interaction", "personality", "procedure", "memory"];
+    const DIMENSION_LABEL = {
+      personality: "性格与价值观",
+      procedure: "做事方式",
+      interaction: "说话风格",
+      memory: "记忆与经历",
+      other: "未分类",
+    };
     const groups = new Map();
     claims.forEach(function (claim) {
       const key = claim.dimension || "other";
@@ -1726,7 +1781,8 @@
     dimensions.forEach(function (dimension) {
       html +=
         '<div class="claim-group"><h4>' +
-        esc(dimension) +
+        esc(DIMENSION_LABEL[dimension] || dimension) +
+        "（" + groups.get(dimension).length + "）" +
         "</h4><ul>";
       groups.get(dimension).forEach(function (claim) {
         const evidence = (claim.evidence_event_ids || []).length;
@@ -1825,7 +1881,8 @@
       "</aside>" +
       '<section class="chat-thread panel">' +
       '<div class="panel-head"><h2 id="chat-title">选择一个对话</h2>' +
-      '<span class="sub" id="chat-sub"></span></div>' +
+      '<span class="sub" id="chat-sub"></span>' +
+      '<span class="sub" id="chat-poll"></span></div>' +
       '<div id="chat-thread-body"><div class="empty">左侧选一个人开始。</div></div>' +
       "</section>" +
       "</div>";
@@ -1840,6 +1897,14 @@
       $("#chat-title").textContent = state.chat.sender;
       loadThread();
     }
+    startTimer(
+      "chat",
+      function () {
+        if (state.view === "chat") loadConversations();
+      },
+      10000,
+      "chat-poll"
+    );
   }
 
   async function loadConversations() {
@@ -1866,7 +1931,8 @@
         const active = state.chat.sender === row.sender ? " active" : "";
         return (
           '<button class="conv' + active + '" type="button" data-sender="' +
-          esc(row.sender) + '" data-platform="' + esc(row.platform) + '">' +
+          esc(row.sender) + '" data-platform="' + esc(row.platform) +
+          '" data-count="' + row.count + '">' +
           '<span class="conv-top"><strong>' + esc(row.sender) + "</strong>" +
           '<span class="conv-platform">' + esc(row.platform) + "</span></span>" +
           '<span class="conv-preview">' + esc(row.last_preview) + "</span>" +
@@ -1878,10 +1944,25 @@
       .join("");
     $$(".conv", box).forEach(function (el) {
       el.addEventListener("click", function () {
-        state.chat = { sender: el.dataset.sender, platform: el.dataset.platform };
+        state.chat = {
+          sender: el.dataset.sender,
+          platform: el.dataset.platform,
+          count: Number(el.dataset.count) || 0,
+        };
         render();
       });
     });
+
+    // A new message in the open thread must show up without a manual click,
+    // but re-rendering the thread on every tick would wipe the reply
+    // candidates the user is looking at — so only reload when the count moved.
+    if (state.chat.sender) {
+      const mine = rows.find((row) => row.sender === state.chat.sender);
+      if (mine && Number(mine.count) !== state.chat.count) {
+        state.chat.count = Number(mine.count);
+        loadThread();
+      }
+    }
   }
 
   async function loadThread() {
