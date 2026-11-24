@@ -603,5 +603,19 @@
       "never_do_again": "第三方 API 返回 success 不等于生效：能用 GET 读回来核对的必须核对；读不了的（权限不足）要明确说「未确认」。",
       "reusable": "Messenger 接入清单：应用层 subscriptions(object=page, fields=messages) + 主页在后台订阅 + 账号是应用管理员 + PAGE token 含 pages_messaging。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T21:51:20.459505+00:00",
+    "task_description": "用真正的登录替代「请求自报 user_id + nginx 共享密码」：scrypt 密码、签名会话 cookie、中间件守卫、前端登录页",
+    "detours_and_failures": [
+      "改完中间件后全量测试大面积 401，因为所有测试都不带 cookie；最终在 conftest 加一个显式旁路（自建 MonkeyPatch 实例），auth 本身另写 9 条专测。",
+      "有一个测试用 monkeypatch.undo() 验证回滚，把全局旁路也撤掉了——共享同一个 monkeypatch fixture 是隐患，改用独立实例后解决。",
+      "第一次用 curl 验证时把所有 401 都当成了应用返回，其实那是 nginx Basic Auth 的 HTML 错误页；带上 -u 才看到应用自己的 JSON。",
+      "创建临时账号做登录闭环验证被安全分类器拦下（生产建账号），改为由主人浏览器实登。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "验证「哪一层返回的错误」时先看响应体：nginx 是 HTML，应用是 JSON；只看状态码会得出错误结论。",
+      "reusable": "给已有「自报身份」的系统加认证，最省事的顺序是：先加中间件守卫与依赖注入旁路（保证存量测试仍跑），再补认证专测，最后撤掉外层共享密码——每一步都可以单独验证与回退。"
+    }
   }
 ]
