@@ -462,5 +462,20 @@
       "never_do_again": "校验函数不要自己再去读配置——调用方已经解析过配置，再读一次就是第二个真相来源，也让它无法在测试里注入。",
       "reusable": "给第三方平台做网关时，「webhook 端点」与「本机轮询脚本」共用同一个人库路径最省事：轮询只是运输层，行为完全一致；Telegram 不签 body，鉴权靠 secret_token 头，必须与平台配置同源比对。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T06:49:51.688726+00:00",
+    "task_description": "用真实 Telegram 消息跑完整链路（导入→分析→回复→反馈→蒸馏→启用），并修复过程中暴露的缺陷",
+    "detours_and_failures": [
+      "所有分析一开始失败：MODEL_API_KEY 为空被判定为「未配置」，而 .env.example 明说本地网关可以留空——代码与文档矛盾，加测试后修。",
+      "Telegram 命令消息（/new、/compact）被当成聊天记录入库并各耗一次模型调用；加了过滤与两条测试。",
+      "蒸馏第一次失败 EmptyCompletion：Ollama 默认 4096 上下文装不下蒸馏提示词，换 16k 变体后成功。",
+      "轮询器报 self-signed certificate in certificate chain：GoDaddy 新根不在自带 certifi 里，改用 truststore 走系统信任栈。",
+      "文档里回复接口路径写错（应在 /api/events/{id}/replies），演练时才发现。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "写「可选配置」的文档承诺后，必须在代码里用测试钉住该承诺（例如「API Key 可留空」），否则单测全绿而真实链路全军覆没。",
+      "reusable": "真实链路演练的价值是单测覆盖不到的：配置语义矛盾、平台噪音消息、模型上下文档位、证书信任链。每轮演练都该固定检查这四类。"
+    }
   }
 ]
