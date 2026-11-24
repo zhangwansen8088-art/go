@@ -1918,13 +1918,55 @@
       '<div class="panel-head"><h2>所有账号</h2>' +
       '<button id="accounts-refresh" class="btn small" type="button">刷新</button></div>' +
       '<div id="accounts-body"><div class="empty">加载中…</div></div>' +
-      "</section>";
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>删除我的账号</h2>' +
+      '<span class="sub">连同全部消息、记忆与人格版本，无法恢复；建议先导出</span></div>' +
+      '<div class="row">' +
+      '<div class="field"><label for="delete-password">输入当前密码确认</label>' +
+      '<input id="delete-password" type="password" autocomplete="current-password" /></div>' +
+      '<button id="delete-submit" class="btn danger" type="button">永久删除我的账号</button>' +
+      '<span id="delete-msg" class="msg"></span>' +
+      "</div></section>";
 
     $("#pwd-submit").addEventListener("click", changeOwnPassword);
     $("#export-submit").addEventListener("click", exportMyData);
     $("#new-user-submit").addEventListener("click", createAccount);
     $("#accounts-refresh").addEventListener("click", loadAccounts);
+    $("#delete-submit").addEventListener("click", deleteMyAccount);
     loadAccounts();
+  }
+
+  async function deleteMyAccount() {
+    const password = $("#delete-password").value;
+    if (!password) {
+      setMsg("delete-msg", "请输入当前密码。", "error");
+      return;
+    }
+    if (
+      !window.confirm(
+        "确定永久删除这个账号？消息、记忆、人格版本都会一起消失，无法恢复。"
+      )
+    ) {
+      return;
+    }
+    const button = $("#delete-submit");
+    button.disabled = true;
+    try {
+      await api("/api/users/me", {
+        method: "DELETE",
+        json: { password: password },
+      });
+      state.userId = "";
+      location.reload();
+    } catch (err) {
+      button.disabled = false;
+      setMsg(
+        "delete-msg",
+        err.status === 401 ? "密码不对，没有删除任何东西。" : "删除失败：" + err.message,
+        "error"
+      );
+    }
   }
 
   async function changeOwnPassword() {
