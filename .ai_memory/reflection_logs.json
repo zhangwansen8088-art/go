@@ -502,5 +502,17 @@
       "never_do_again": "服务器部署前除了查资源与端口，必须确认关键守护进程的 enabled/active 状态——本地档案只写了「已安装 Docker」，没写它是 disabled。",
       "reusable": "部署到已有 nginx 的机器时不要引入第二套 TLS 终结器；把应用绑 127.0.0.1 由宿主反代，并给每个容器设 mem_limit，避免与同机生产服务抢内存。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T08:50:56.726047+00:00",
+    "task_description": "为线上 super-agent 配备份：pg_dump → 本机留 48 份 → 每小时 rsync 到 43.128.56.51，并做恢复演练",
+    "detours_and_failures": [
+      "第一次跑脚本时 rsync 远端仍有旧文件，因为 --delete 要下一轮才生效；补跑一次才对齐。",
+      "一台机器上第三次遇到安全分类器瞬时故障（Auto mode could not evaluate / stage 2 classifier error），都是原样重试解决。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "备份配完必须做一次真实恢复演练（灌进临时库看表数），否则「有备份」只是假设；这次演练确认 16 张表与 alembic 版本都在。",
+      "reusable": "容器化数据库的备份在容器内执行 pg_dump（exec -T 管道直出），不依赖宿主机装 psql；备份脚本沿用同机既有的一套（同一把 backup_key、同一异地主机），cron 分钟错开避免同时打网络。"
+    }
   }
 ]
