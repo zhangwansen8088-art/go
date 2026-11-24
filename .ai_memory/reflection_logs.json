@@ -551,5 +551,19 @@
       "never_do_again": "排查线上数据前先查清实体归属（SELECT id FROM users/data_sources），不要假设自己刚建的 id 就是实际在用的 id。",
       "reusable": "第三方 webhook 接好后，第一件要验的不是「有没有 200」，而是「有没有数据」；两者不一致时先看实体归属与解析层日志。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T15:53:33.854687+00:00",
+    "task_description": "把图片/语音识别做成 compose 边车并在线上跑通：Tesseract + faster-whisper，含预处理与日志",
+    "detours_and_failures": [
+      "faster-whisper 1.2.1 与新版 PyAV 不兼容（av.open 不接受 metadata_errors），每次请求 500；改为 ffmpeg 直接解码 f32 数组喂模型，彻底绕开 PyAV。",
+      "Whisper 对中文默认输出繁体，加简体 initial_prompt 后正常。",
+      "Tesseract 默认分页把截图读成噪声，改 psm 6 + 2 倍灰度放大后可读。",
+      "API 进程从未配置日志，docker logs 里看不到任何应用日志——这才是前面「收到 0 条只能靠猜」的根因；补了根 handler 后 delivery 行可见。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "部署后先确认「应用日志真的能看见」（docker logs 有 INFO 行），否则每次排查都退化成猜。",
+      "reusable": "容器化边车的三个实测坑：PyAV 与 faster-whisper 版本冲突（用 ffmpeg 解码绕开）、中文默认繁体（initial_prompt 纠正）、Tesseract 需要 psm 与放大预处理。"
+    }
   }
 ]
