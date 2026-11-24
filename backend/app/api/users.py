@@ -16,14 +16,29 @@ once.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth
 from app.db import get_session
+from app.models.event import Event
+from app.models.event_analysis import EventAnalysis
+from app.models.memory import Memory
+from app.models.memory_proposal import MemoryProposal
+from app.models.model_call import ModelCall
+from app.models.persona import (
+    PersonaClaim,
+    PersonaClaimEvidence,
+    PersonaConflict,
+    PersonaVersion,
+)
+from app.models.reply_candidate import ReplyCandidate
+from app.models.reply_feedback import ReplyFeedback
+from app.models.source import DataSource
+from app.models.task import Outbox, Task
 from app.models.user import User
 
 router = APIRouter(prefix="/api", tags=["users"])
@@ -101,3 +116,124 @@ def list_users(session: Session = Depends(get_session)) -> dict[str, object]:
             for user in rows
         ]
     }
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str
+
+
+def _purge_user(session: Session, user: User) -> dict[str, int]:
+    """Delete every row the account owns, children before parents.
+
+    Order matters: there are no ON DELETE cascades, so a row is removed only
+    after the rows that point at it. Tasks are machinery, but their payloads
+    name this account's events, so those go too; other accounts' tasks are
+    untouched.
+    """
+    uid = user.id
+    event_ids = list(
+        session.execute(select(Event.id).where(Event.user_id == uid)).scalars()
+    )
+    version_ids = list(
+        session.execute(
+            select(PersonaVersion.id).where(PersonaVersion.user_id == uid)
+        ).scalars()
+    )
+    claim_ids = (
+        list(
+            session.execute(
+                select(PersonaClaim.id).where(
+                    PersonaClaim.version_id.in_(version_ids)
+                )
+            ).scalars()
+        )
+        if version_ids
+        else []
+    )
+
+    task_conditions = [Task.payload["user_id"].astext == str(uid)]
+    if event_ids:
+        task_conditions.append(
+            Task.payload["event_id"].astext.in_([str(i) for i in event_ids])
+        )
+    task_ids = list(
+        session.execute(select(Task.id).where(or_(*task_conditions))).scalars()
+    )
+
+    counts: dict[str, int] = {}
+
+    def run(name: str, statement) -> None:  # type: ignore[no-untyped-def]
+        counts[name] = session.execute(statement).rowcount or 0
+
+    # users.active_persona_version_id points at a row that is about to vanish.
+    if user.active_persona_version_id is not None:
+        user.active_persona_version_id = None
+        session.flush()
+
+    if claim_ids:
+        run(
+            "persona_claim_evidence",
+            delete(PersonaClaimEvidence).where(
+                PersonaClaimEvidence.claim_id.in_(claim_ids)
+            ),
+        )
+    if version_ids:
+        run(
+            "persona_conflicts",
+            delete(PersonaConflict).where(PersonaConflict.version_id.in_(version_ids)),
+        )
+        run(
+            "persona_claims",
+            delete(PersonaClaim).where(PersonaClaim.version_id.in_(version_ids)),
+        )
+    run("persona_versions", delete(PersonaVersion).where(PersonaVersion.user_id == uid))
+    run("memories", delete(Memory).where(Memory.user_id == uid))
+    run("memory_proposals", delete(MemoryProposal).where(MemoryProposal.user_id == uid))
+    if event_ids:
+        run(
+            "reply_feedback",
+            delete(ReplyFeedback).where(ReplyFeedback.event_id.in_(event_ids)),
+        )
+        run(
+            "reply_candidates",
+            delete(ReplyCandidate).where(ReplyCandidate.event_id.in_(event_ids)),
+        )
+        run(
+            "event_analysis",
+            delete(EventAnalysis).where(EventAnalysis.event_id.in_(event_ids)),
+        )
+    run("events", delete(Event).where(Event.user_id == uid))
+    run("data_sources", delete(DataSource).where(DataSource.user_id == uid))
+    run("model_calls", delete(ModelCall).where(ModelCall.user_id == uid))
+    # Tasks go last: event_analysis.task_id and persona_versions.build_task_id
+    # point at them, and both are gone by now.
+    if task_ids:
+        run("outbox", delete(Outbox).where(Outbox.task_id.in_(task_ids)))
+        run("tasks", delete(Task).where(Task.id.in_(task_ids)))
+    run("users", delete(User).where(User.id == uid))
+    return counts
+
+
+@router.delete("/users/me")
+def delete_own_account(
+    body: DeleteAccountRequest,
+    request: Request,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Delete the signed-in account and everything it owns.
+
+    Irreversible, so the current password is required even though the cookie
+    already proves the session — the same reasoning as changing it.
+    """
+    user_id = auth.require_user(request)
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="not signed in")
+    if not auth.verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="password is wrong")
+
+    counts = _purge_user(session, user)
+    session.commit()
+    response.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return {"deleted": True, "counts": counts}
