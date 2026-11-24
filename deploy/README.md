@@ -20,6 +20,12 @@
 | api | 仅绑 `127.0.0.1:8000`，启动时跑 alembic | 512m |
 | worker | 任务执行 | 768m |
 | relay | outbox + 租约回收 | 256m |
+| ocr | Tesseract + 中文模型，`http://ocr:8790` | 384m |
+| asr | faster-whisper small int8，`http://asr:8791` | 1400m |
+
+ocr/asr 是**媒体边车**：不发布端口，只被 api 通过服务名访问。镜像里自带
+引擎与模型（ASR 在构建时下载权重），宿主机不需要装任何包；删掉这两个服务即可
+完全回退。任一不可用时，对应类型的消息被跳过，webhook 仍回 200。
 
 nginx 站点 `/etc/nginx/sites-available/super-agent` → 反代 8000；
 `/api/gateways/*` 豁免 Basic Auth（网关自带签名/密钥校验），其余全部要登录。

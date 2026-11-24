@@ -43,25 +43,37 @@ def _model():
 
 
 def transcribe(data: bytes) -> str:
+    """Decode with ffmpeg straight to float32, then run the model on the array.
+
+    faster-whisper decodes with PyAV when given a path, and current PyAV no
+    longer accepts the ``metadata_errors`` argument faster-whisper passes — a
+    version mismatch that fails at request time. Handing it a numpy array
+    skips PyAV entirely; ffmpeg is already here and is more forgiving with
+    chat-app audio containers anyway.
+    """
+    import numpy as np
+
     with tempfile.NamedTemporaryFile(suffix=".audio", delete=True) as src:
         src.write(data)
         src.flush()
-        wav_path = src.name + ".wav"
-        try:
-            subprocess.run(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                 "-i", src.name, "-ar", "16000", "-ac", "1", wav_path],
-                check=True,
-                capture_output=True,
-            )
-            with _LOCK:
-                segments, _info = _model().transcribe(
-                    wav_path, language=LANGUAGE, beam_size=1
-                )
-                return "".join(segment.text for segment in segments).strip()
-        finally:
-            if os.path.exists(wav_path):
-                os.unlink(wav_path)
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error",
+             "-i", src.name, "-f", "f32le", "-acodec", "pcm_f32le",
+             "-ar", "16000", "-ac", "1", "-"],
+            check=True,
+            capture_output=True,
+        )
+    audio = np.frombuffer(result.stdout, dtype=np.float32)
+    with _LOCK:
+        # Whisper defaults to Traditional Chinese for zh audio; the prompt
+        # biases it to Simplified, which is what the chat data uses.
+        segments, _info = _model().transcribe(
+            audio,
+            language=LANGUAGE,
+            beam_size=1,
+            initial_prompt="以下是一段普通话对话，使用简体中文。",
+        )
+        return "".join(segment.text for segment in segments).strip()
 
 
 class Handler(BaseHTTPRequestHandler):

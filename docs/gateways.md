@@ -88,9 +88,14 @@ curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
 - 轮询与 webhook 不能同时开（Telegram 只保留一种投递方式）
 - 细节见 [tools/telegram/README.md](../tools/telegram/README.md)
 
-## 图片消息（可选，本地 OCR）
+## 图片消息（可选，OCR）
 
-默认忽略图片。配置一个本机 OCR 边车后，图片会被识别成文字再入库：
+默认忽略图片。配置一个 OCR 边车后，图片会被识别成文字再入库。
+
+**服务器部署**：compose 里已有 `ocr` 服务（Tesseract + 中文模型），api 通过
+`OCR_BASE_URL=http://ocr:8790` 访问，无需额外操作；删掉该服务即关闭。
+
+**本机开发**（macOS Vision，识别质量更好）：
 
 ```bash
 ./tools/ocr/run.sh                        # 首次会自建 venv，监听 127.0.0.1:8790
@@ -104,9 +109,14 @@ OCR_BASE_URL=http://host.docker.internal:8790   # 后端跑在 Docker 里时
 - 边车没起或识别失败时，这条消息被跳过（webhook 仍回 200，Meta 不会反复重试）
 - 语音不做：本机没有 ASR，需要另装 whisper 或接云端
 
-## 语音消息（可选，本地转写）
+## 语音消息（可选，转写）
 
-默认忽略。起了 whisper.cpp 边车后，语音会被转成文字再入库：
+默认忽略。配置语音转写边车后，语音会被转成文字再入库。
+
+**服务器部署**：compose 里已有 `asr` 服务（faster-whisper small，模型打进镜像），
+api 通过 `ASR_BASE_URL=http://asr:8791` 访问。
+
+**本机开发**（whisper.cpp）：
 
 ```bash
 brew install whisper-cpp ffmpeg

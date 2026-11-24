@@ -9,7 +9,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir "faster-whisper==1.2.1"
+# faster-whisper 1.2.1 calls huggingface_hub's 0.x API; hub 2.x renamed a
+# `metadata_errors` argument and loading then fails at startup.
+RUN pip install --no-cache-dir "faster-whisper==1.2.1" "huggingface_hub<1"
 
 COPY asr_server.py /app/asr_server.py
 WORKDIR /app

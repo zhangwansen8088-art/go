@@ -21,6 +21,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("PORT", "8790"))
 LANGS = os.environ.get("OCR_LANGS", "chi_sim+eng")
+#: Chat screenshots are sparse: one line per bubble. The default page
+#: segmentation assumes a document and turns short lines into noise; 6 treats
+#: the image as one uniform block, which is what this data actually is.
+PSM = os.environ.get("OCR_PSM", "6")
 
 
 def ocr_image(data: bytes) -> str:
@@ -28,7 +32,7 @@ def ocr_image(data: bytes) -> str:
         handle.write(data)
         handle.flush()
         result = subprocess.run(
-            ["tesseract", handle.name, "stdout", "-l", LANGS],
+            ["tesseract", handle.name, "stdout", "-l", LANGS, "--psm", PSM],
             capture_output=True,
             timeout=60,
         )
