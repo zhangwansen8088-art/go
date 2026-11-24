@@ -56,6 +56,22 @@ curl              https://max-kefu.com/             # 200（客服回归）
 3. 客服 nginx 配置有备份：`/etc/nginx/sites-available/kefu.bak-<时间戳>`
 4. 彻底清除：`down -v` 删数据卷（会丢所有聊天记录与人格版本）
 
+## 巡检与告警
+
+`/home/ubuntu/super-agent-monitor.sh` 每 5 分钟检查四项，出问题用 Telegram 通知：
+
+| 检查 | 判定 |
+|---|---|
+| API 存活 | `http://127.0.0.1:8000/health` 5 秒内 200 |
+| 容器状态 | `docker compose ps` 全部 running |
+| 备份新鲜度 | 最新 dump 不超过 90 分钟 |
+| 任务失败率 | 最近一小时失败任务 < 3 |
+
+同样的故障只通知一次，恢复后再发一条「已恢复」。手工跑一次：`/home/ubuntu/super-agent-monitor.sh`；
+日志 `/home/ubuntu/super-agent-monitor.log`，状态文件 `/home/ubuntu/super-agent-monitor.state`。
+
+**安装注意**：`rsync` 覆盖脚本后会丢执行位，装完必须 `chmod +x`，否则 cron 报 Permission denied。
+
 ## 注意
 
 - Docker 原先 `disabled`，本次已 `enable --now`（开机自启）
