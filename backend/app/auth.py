@@ -27,6 +27,10 @@ SESSION_COOKIE = "sa_session"
 #: nothing here.
 SESSION_TTL_SECONDS = 30 * 24 * 3600
 
+#: Shared by account creation, self-service change and the console tool so the
+#: three cannot drift apart.
+MIN_PASSWORD_LENGTH = 8
+
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
 _SCRYPT_P = 1

@@ -1,15 +1,14 @@
 /* Super-agent V1 console — plain JS, no framework, no router.
  *
- * Three views in one page: the event list, one event's detail, and the
- * persona versions. The two things that must never happen:
+ * Views in one page: the event list, one event's detail, persona versions,
+ * memories, chat and accounts. The two things that must never happen:
  *   - a poll that spins forever after a task has failed, and
  *   - an API error that is swallowed instead of shown.
- * Every request is gated on a user id the user typed (V1 has no auth).
+ * Identity comes from the server's login session; no id is typed by hand.
  */
 (function () {
   "use strict";
 
-  const USER_KEY = "super-agent:user-id";
   const SOURCE_KEY = "super-agent:source-id";
   const POLL_MS = 2000;
   const CANDIDATE_WAIT_MS = 90 * 1000; // stop waiting for candidates after 90s
@@ -41,7 +40,8 @@
   const ACTIVE_EVENT_STATUSES = new Set(["received", "analyzing"]);
 
   const state = {
-    userId: readSaved(USER_KEY),
+    userId: "",
+    email: "",
     view: "events",
     detailEventId: null,
     timers: { events: null, detail: null, persona: null, chat: null },
@@ -237,85 +237,12 @@
     return text ? JSON.parse(text) : null;
   }
 
-  /* ---------- user id gate ---------- */
+  /* ---------- session gate ---------- */
 
-  function parseUserId(raw) {
-    const value = String(raw || "").trim();
-    if (!/^\d+$/.test(value)) return null;
-    const n = Number(value);
-    return Number.isInteger(n) && n > 0 ? String(n) : null;
-  }
-
-  async function createUser() {
-    const email = window.prompt("新用户的邮箱（唯一标识，例如 you@example.com）：");
-    if (email === null) return;
-    const trimmed = email.trim();
-    if (!trimmed) {
-      showBanner("邮箱不能为空。", "error", false);
-      return;
-    }
-
-    try {
-      const data = await api("/api/users", {
-        method: "POST",
-        json: { email: trimmed },
-      });
-      state.userId = data.id;
-      writeSaved(USER_KEY, String(data.id));
-      const input = $("#user-id");
-      if (input) input.value = data.id;
-      showBanner("已创建用户 " + data.id + "（" + data.email + "），已自动使用。", "success");
-      stopAllTimers();
-      state.detailEventId = null;
-      render();
-    } catch (err) {
-      const text = String(err && err.message ? err.message : err);
-      if (text.indexOf("409") !== -1) {
-        showBanner(
-          "这个邮箱已经注册过。直接用右上角「使用」填已有用户 ID 即可，不必重复创建。",
-          "error",
-          false
-        );
-      } else {
-        showBanner("创建用户失败：" + text, "error", false);
-      }
-    }
-  }
-
-  function applyUser() {
-    const input = $("#user-id");
-    const parsed = parseUserId(input.value);
-    if (!parsed) {
-      showBanner("用户 ID 必须是正整数。", "error", false);
-      input.focus();
-      return;
-    }
-    state.userId = parsed;
-    writeSaved(USER_KEY, parsed);
-    input.value = parsed;
-    showBanner("已使用用户 ID " + parsed + "。", "success");
-    stopAllTimers();
-    state.detailEventId = null;
-    render();
-  }
-
-  function clearUser() {
-    stopAllTimers();
-    state.userId = "";
-    state.detailEventId = null;
-    writeSaved(USER_KEY, "");
-    const input = $("#user-id");
-    if (input) input.value = "";
-    showBanner("已清除本地保存的用户 ID。", "info");
-    render();
-  }
-
-  // Every action funnels through this: no call is made without a user id.
+  // Every action funnels through this: no call is made without a session.
   function requireUserId() {
     if (state.userId) return state.userId;
-    showBanner("请先在右上角填写并“使用”你的用户 ID，再操作。", "error", false);
-    const input = $("#user-id");
-    if (input) input.focus();
+    showBanner("请先登录，再操作。", "error", false);
     return null;
   }
 
@@ -326,7 +253,7 @@
     if (!app) return;
     if (!state.userId) {
       app.innerHTML =
-        '<section class="panel"><div class="empty">请先在右上角填写并“使用”你的用户 ID。V1 的所有接口都需要它。</div></section>';
+        '<section class="panel"><div class="empty">请先登录。</div></section>';
       return;
     }
     if (state.view === "persona") {
@@ -339,6 +266,10 @@
     }
     if (state.view === "chat") {
       renderChatView();
+      return;
+    }
+    if (state.view === "account") {
+      renderAccountView();
       return;
     }
     if (state.detailEventId != null) {
@@ -1861,6 +1792,7 @@
     try {
       const me = await api("/api/auth/me");
       state.userId = String(me.user_id);
+      state.email = me.email;
       const who = $("#who");
       if (who) who.textContent = me.email;
       const out = $("#sign-out");
@@ -1868,6 +1800,7 @@
       render();
     } catch (_) {
       state.userId = "";
+      state.email = "";
       renderLogin("");
     }
   }
@@ -1929,6 +1862,158 @@
     }
     state.userId = "";
     location.reload();
+  }
+
+  /* ---------- account view ---------- */
+
+  function renderAccountView() {
+    stopAllTimers();
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>当前账号</h2></div>' +
+      '<p class="usage-body">' +
+      esc(state.email) +
+      ' <span class="event-meta">ID ' +
+      esc(state.userId) +
+      "</span></p>" +
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>修改密码</h2>' +
+      '<span class="sub">需要先填当前密码</span></div>' +
+      '<div class="row">' +
+      '<div class="field"><label for="pwd-old">当前密码</label>' +
+      '<input id="pwd-old" type="password" autocomplete="current-password" /></div>' +
+      '<div class="field"><label for="pwd-new">新密码（至少 8 位）</label>' +
+      '<input id="pwd-new" type="password" autocomplete="new-password" /></div>' +
+      '<div class="field"><label for="pwd-confirm">再填一次新密码</label>' +
+      '<input id="pwd-confirm" type="password" autocomplete="new-password" /></div>' +
+      '<button id="pwd-submit" class="btn primary" type="button">保存新密码</button>' +
+      '<span id="pwd-msg" class="msg"></span>' +
+      "</div></section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>新建账号</h2>' +
+      '<span class="sub">不填密码的账号暂时无法登录，需在服务器用 set_password 设置</span></div>' +
+      '<div class="row">' +
+      '<div class="field"><label for="new-user-email">邮箱</label>' +
+      '<input id="new-user-email" type="email" autocomplete="off" /></div>' +
+      '<div class="field"><label for="new-user-password">初始密码（可空，至少 8 位）</label>' +
+      '<input id="new-user-password" type="password" autocomplete="new-password" /></div>' +
+      '<button id="new-user-submit" class="btn primary" type="button">创建</button>' +
+      '<span id="new-user-msg" class="msg"></span>' +
+      "</div></section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>所有账号</h2>' +
+      '<button id="accounts-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<div id="accounts-body"><div class="empty">加载中…</div></div>' +
+      "</section>";
+
+    $("#pwd-submit").addEventListener("click", changeOwnPassword);
+    $("#new-user-submit").addEventListener("click", createAccount);
+    $("#accounts-refresh").addEventListener("click", loadAccounts);
+    loadAccounts();
+  }
+
+  async function changeOwnPassword() {
+    const oldEl = $("#pwd-old");
+    const newEl = $("#pwd-new");
+    const confirmEl = $("#pwd-confirm");
+    const oldPassword = oldEl.value;
+    const newPassword = newEl.value;
+    if (!oldPassword || !newPassword) {
+      setMsg("pwd-msg", "当前密码和新密码都要填。", "error");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setMsg("pwd-msg", "新密码至少 8 位。", "error");
+      return;
+    }
+    if (newPassword !== confirmEl.value) {
+      setMsg("pwd-msg", "两次填写的新密码不一致。", "error");
+      return;
+    }
+    const button = $("#pwd-submit");
+    button.disabled = true;
+    try {
+      await api("/api/auth/password", {
+        method: "POST",
+        json: { old_password: oldPassword, new_password: newPassword },
+      });
+      oldEl.value = newEl.value = confirmEl.value = "";
+      setMsg("pwd-msg", "密码已更换。", "success");
+    } catch (err) {
+      setMsg("pwd-msg", "修改失败：" + err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function createAccount() {
+    const email = $("#new-user-email").value.trim();
+    const password = $("#new-user-password").value;
+    if (!email) {
+      setMsg("new-user-msg", "邮箱不能为空。", "error");
+      return;
+    }
+    if (password && password.length < 8) {
+      setMsg("new-user-msg", "初始密码至少 8 位，或留空。", "error");
+      return;
+    }
+    const button = $("#new-user-submit");
+    button.disabled = true;
+    try {
+      const payload = { email: email };
+      if (password) payload.password = password;
+      const data = await api("/api/users", { method: "POST", json: payload });
+      $("#new-user-email").value = "";
+      $("#new-user-password").value = "";
+      setMsg(
+        "new-user-msg",
+        "已创建 " + data.email + "（ID " + data.id + "）。",
+        "success"
+      );
+      loadAccounts();
+    } catch (err) {
+      setMsg(
+        "new-user-msg",
+        err.status === 409 ? "这个邮箱已经存在。" : "创建失败：" + err.message,
+        "error"
+      );
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function loadAccounts() {
+    const body = $("#accounts-body");
+    if (!body) return;
+    try {
+      const data = await api("/api/users");
+      const rows = data.users || [];
+      if (!rows.length) {
+        body.innerHTML = '<div class="empty">还没有账号。</div>';
+        return;
+      }
+      body.innerHTML = rows
+        .map(function (user) {
+          return (
+            '<div class="event-row" style="cursor:default">' +
+            '<div class="badge ' +
+            (user.has_password ? "done" : "pending") +
+            '">' +
+            (user.has_password ? "可登录" : "无密码") +
+            "</div>" +
+            '<div class="event-main"><div class="event-sender">' +
+            esc(user.email) +
+            '</div><div class="event-meta">ID ' +
+            esc(user.id) +
+            "</div></div></div>"
+          );
+        })
+        .join("");
+    } catch (err) {
+      body.innerHTML =
+        '<div class="usage-error">读取账号失败：' + esc(err.message) + "</div>";
+    }
   }
 
   /* ---------- chat view ---------- */
