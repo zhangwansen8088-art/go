@@ -54,6 +54,7 @@
     expandedVersions: new Set(),
     versionDetailHtml: new Map(),
     usageMonth: null, // { year, month } — UTC month shown in the usage panel
+    chat: { sender: null, platform: null },
   };
 
   /* ---------- tiny helpers ---------- */
@@ -332,6 +333,10 @@
     }
     if (state.view === "memories") {
       renderMemoriesView();
+      return;
+    }
+    if (state.view === "chat") {
+      renderChatView();
       return;
     }
     if (state.detailEventId != null) {
@@ -1803,6 +1808,212 @@
       apiBaseEl.textContent = API_BASE ? "API " + API_BASE : "同源 API";
     }
     render();
+  }
+
+  /* ---------- chat view ---------- */
+
+  const SENDABLE = ["telegram", "whatsapp", "facebook"];
+
+  function renderChatView() {
+    stopAllTimers();
+    $("#app").innerHTML =
+      '<div class="chat">' +
+      '<aside class="chat-list panel">' +
+      '<div class="panel-head"><h2>对话</h2>' +
+      '<button id="chat-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<div id="chat-list-body"><div class="empty">加载中…</div></div>' +
+      "</aside>" +
+      '<section class="chat-thread panel">' +
+      '<div class="panel-head"><h2 id="chat-title">选择一个对话</h2>' +
+      '<span class="sub" id="chat-sub"></span></div>' +
+      '<div id="chat-thread-body"><div class="empty">左侧选一个人开始。</div></div>' +
+      "</section>" +
+      "</div>";
+
+    $("#chat-refresh").addEventListener("click", function () {
+      loadConversations();
+      if (state.chat.sender) loadThread();
+    });
+
+    loadConversations();
+    if (state.chat.sender) {
+      $("#chat-title").textContent = state.chat.sender;
+      loadThread();
+    }
+  }
+
+  async function loadConversations() {
+    if (!requireUserId()) return;
+    const box = $("#chat-list-body");
+    if (!box) return;
+    let rows;
+    try {
+      rows = await api(
+        "/api/conversations?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      box.innerHTML =
+        '<div class="empty">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (!rows.length) {
+      box.innerHTML =
+        '<div class="empty">还没有对话。导入文件或接入一个网关后，这里会按对方分组。</div>';
+      return;
+    }
+    box.innerHTML = rows
+      .map(function (row) {
+        const active = state.chat.sender === row.sender ? " active" : "";
+        return (
+          '<button class="conv' + active + '" type="button" data-sender="' +
+          esc(row.sender) + '" data-platform="' + esc(row.platform) + '">' +
+          '<span class="conv-top"><strong>' + esc(row.sender) + "</strong>" +
+          '<span class="conv-platform">' + esc(row.platform) + "</span></span>" +
+          '<span class="conv-preview">' + esc(row.last_preview) + "</span>" +
+          '<span class="conv-meta">' + row.count + " 条 · " +
+          esc(fmtTime(row.last_at)) + "</span>" +
+          "</button>"
+        );
+      })
+      .join("");
+    $$(".conv", box).forEach(function (el) {
+      el.addEventListener("click", function () {
+        state.chat = { sender: el.dataset.sender, platform: el.dataset.platform };
+        render();
+      });
+    });
+  }
+
+  async function loadThread() {
+    const body = $("#chat-thread-body");
+    if (!body) return;
+    const title = $("#chat-title");
+    const sub = $("#chat-sub");
+    if (title) title.textContent = state.chat.sender;
+    if (sub) sub.textContent = state.chat.platform;
+    body.innerHTML = '<div class="empty">加载中…</div>';
+
+    let events;
+    try {
+      events = await api(
+        "/api/events?user_id=" +
+          encodeURIComponent(state.userId) +
+          "&sender=" +
+          encodeURIComponent(state.chat.sender)
+      );
+    } catch (err) {
+      body.innerHTML = '<div class="empty">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (!events.length) {
+      body.innerHTML = '<div class="empty">这个对话还没有消息。</div>';
+      return;
+    }
+    // The API returns newest first; a thread reads oldest first.
+    events = events.slice().reverse();
+    body.innerHTML = events.map(messageHtml).join("");
+    $$("[data-gen]", body).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        generateReplies(Number(btn.dataset.gen));
+      });
+    });
+  }
+
+  function messageHtml(ev) {
+    const ready = ev.status === "ready";
+    return (
+      '<div class="msg-row">' +
+      '<div class="bubble">' + esc(ev.content) + "</div>" +
+      '<div class="msg-meta">' + esc(fmtTime(ev.happened_at)) +
+      ' · <span class="msg-status">' + esc(ev.status) + "</span>" +
+      (ready
+        ? ' · <button class="btn small" data-gen="' + ev.id + '">生成回复</button>'
+        : "") +
+      "</div>" +
+      '<div class="replies" data-replies-for="' + ev.id + '"></div>' +
+      "</div>"
+    );
+  }
+
+  async function generateReplies(eventId) {
+    const holder = document.querySelector('[data-replies-for="' + eventId + '"]');
+    if (holder) holder.innerHTML = '<div class="hint">正在生成…</div>';
+    try {
+      await api(
+        "/api/events/" + eventId + "/replies?user_id=" +
+          encodeURIComponent(state.userId),
+        { method: "POST" }
+      );
+    } catch (err) {
+      if (holder) {
+        holder.innerHTML = '<div class="hint bad">' + esc(err.message) + "</div>";
+      }
+      return;
+    }
+    pollReplies(eventId, holder, 0);
+  }
+
+  function pollReplies(eventId, holder, attempt) {
+    setTimeout(async function () {
+      if (!holder || !document.body.contains(holder)) return;
+      let items = [];
+      try {
+        items = await api(
+          "/api/events/" + eventId + "/replies?user_id=" +
+            encodeURIComponent(state.userId)
+        );
+      } catch (_) {
+        // transient failure; the retry below covers it
+      }
+      if (!items.length && attempt < 40) {
+        pollReplies(eventId, holder, attempt + 1);
+        return;
+      }
+      renderReplies(holder, items);
+    }, 3000);
+  }
+
+  function renderReplies(holder, items) {
+    if (!items.length) {
+      holder.innerHTML = '<div class="hint">还没有候选，稍后点「刷新」。</div>';
+      return;
+    }
+    const canSend = SENDABLE.indexOf(state.chat.platform) >= 0;
+    holder.innerHTML = items
+      .map(function (c) {
+        return (
+          '<div class="reply"><span class="reply-text">' + esc(c.content) +
+          "</span>" +
+          (canSend
+            ? '<button class="btn small primary" data-send="' + c.id +
+              '" data-text="' + esc(c.content) + '">发送</button>'
+            : '<span class="hint">文件来源不支持直接发送，请复制使用</span>') +
+          "</div>"
+        );
+      })
+      .join("");
+    $$("[data-send]", holder).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        sendReply(btn);
+      });
+    });
+  }
+
+  async function sendReply(btn) {
+    const text = btn.dataset.text;
+    btn.disabled = true;
+    try {
+      await api("/api/gateways/" + state.chat.platform + "/send", {
+        method: "POST",
+        json: { to: state.chat.sender, text: text },
+      });
+      btn.textContent = "已发送";
+      showBanner("已发送到 " + state.chat.platform + "：" + text, "success", 4000);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "发送";
+      showBanner("发送失败：" + err.message, "error");
+    }
   }
 
   if (document.readyState === "loading") {

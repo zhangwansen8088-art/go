@@ -551,3 +551,56 @@ def test_reanalyze_is_user_scoped_and_rejects_other_statuses(client):
         row = session.get(Task, other_task)
         assert row.status == "failed"
         assert row.attempts == 3
+
+
+# --------------------------------------------------------------------------
+# conversation view: one thread per sender
+# --------------------------------------------------------------------------
+
+
+def test_events_can_be_filtered_by_sender(client):
+    ids = _make_user_source("filt")
+    now = datetime.now(timezone.utc)
+    _make_event(ids.user_id, ids.source_id, sender="阿明", content="一",
+                status="ready", happened_at=now)
+    _make_event(ids.user_id, ids.source_id, sender="阿强", content="二",
+                status="ready", happened_at=now)
+
+    body = client.get(
+        "/api/events", params={"user_id": ids.user_id, "sender": "阿明"}
+    ).json()
+
+    assert [row["sender"] for row in body] == ["阿明"]
+
+
+def test_conversations_group_by_sender_newest_first(client):
+    ids = _make_user_source("conv")
+    now = datetime.now(timezone.utc)
+    _make_event(ids.user_id, ids.source_id, sender="阿明", content="早",
+                status="ready", happened_at=now - timedelta(hours=2))
+    _make_event(ids.user_id, ids.source_id, sender="阿明", content="晚",
+                status="ready", happened_at=now)
+    _make_event(ids.user_id, ids.source_id, sender="阿强", content="昨天",
+                status="ready", happened_at=now - timedelta(days=1))
+
+    body = client.get("/api/conversations", params={"user_id": ids.user_id}).json()
+
+    assert [row["sender"] for row in body] == ["阿明", "阿强"]
+    first = body[0]
+    assert first["count"] == 2
+    assert first["last_preview"] == "晚"
+    assert first["platform"] == "generic_text"
+
+
+def test_conversations_skip_deleted_events(client):
+    ids = _make_user_source("convdel")
+    now = datetime.now(timezone.utc)
+    _make_event(ids.user_id, ids.source_id, sender="阿明", content="活的",
+                status="ready", happened_at=now)
+    _make_event(ids.user_id, ids.source_id, sender="阿明", content="删了",
+                status="ready", happened_at=now, deleted=True)
+
+    body = client.get("/api/conversations", params={"user_id": ids.user_id}).json()
+
+    assert body[0]["count"] == 1
+    assert body[0]["last_preview"] == "活的"

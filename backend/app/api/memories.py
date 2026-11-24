@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -98,6 +98,35 @@ def _events_belong_to_user(
         ).scalars()
     )
     return owned == unique
+
+
+@router.get("")
+def list_memories(
+    user_id: int,
+    limit: int = Query(200, ge=1, le=1000),
+    session: Session = Depends(get_session),
+) -> list[dict[str, object]]:
+    """This user's approved, non-archived memories, newest first.
+
+    The proposals list shows what awaits review; this shows what the assistant
+    actually remembers right now — the console needs both to be honest about
+    it. Archived rows are excluded, matching what reply generation reads.
+    """
+    rows = session.execute(
+        select(Memory)
+        .where(Memory.user_id == user_id, Memory.archived_at.is_(None))
+        .order_by(Memory.approved_at.desc(), Memory.id.desc())
+        .limit(limit)
+    ).scalars().all()
+    return [
+        {
+            "id": memory.id,
+            "content": memory.content,
+            "source_event_ids": memory.source_event_ids,
+            "approved_at": memory.approved_at,
+        }
+        for memory in rows
+    ]
 
 
 @router.get("/proposals")

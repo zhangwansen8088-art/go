@@ -1136,3 +1136,30 @@ def test_workflow_can_propose_again_after_rejection(client, monkeypatch):
 
     with SessionLocal() as session:
         assert _memory_count(session) == 1
+
+
+def test_approved_memories_are_listed(client, session):
+    """The console needs to show what the assistant actually remembers,
+    not only what awaits review."""
+    from datetime import datetime, timezone
+
+    from app.models.memory import Memory
+    from app.models.user import User
+
+    user = User(email="mems-list@example.com")
+    session.add(user)
+    session.flush()
+    session.add(
+        Memory(
+            user_id=user.id,
+            content="阿明通常在周末回老家看外婆",
+            source_event_ids=[],
+            approved_at=datetime.now(timezone.utc),
+        )
+    )
+    session.commit()
+
+    body = client.get("/api/memories", params={"user_id": user.id}).json()
+
+    assert [row["content"] for row in body] == ["阿明通常在周末回老家看外婆"]
+    assert body[0]["id"] > 0
