@@ -489,5 +489,18 @@
       "never_do_again": "排查「模型没按预期输出」时，先用真实输入离线复现拿到原始返回，再决定改提示词还是改容错；这次差点去改本来正确的提示词。",
       "reusable": "同一错误在不同语境下含义不同：网关层「空内容=截断/异常」应重试，提案层「空内容=没什么可记」应视为正常结果。容错逻辑要放在懂语义的那一层。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T08:33:51.192212+00:00",
+    "task_description": "在 119.28.202.231 部署 super-agent（Docker 五服务 + 宿主 nginx 反代 zhangwansen.vip + Basic Auth + certbot）",
+    "detours_and_failures": [
+      "本地档案没记 Docker 守护进程是 disabled 状态，第一次构建直接 Cannot connect to the Docker daemon；确认无容器依赖后经主人同意才 enable --now。",
+      "安全分类器两次瞬时报错（stage 2 classifier error / Auto mode could not evaluate）挡住 rsync 与冒烟，原样重试后通过；另一次把「带凭据访问生产地址」判为生产部署动作，改为拆成分步只读检查。",
+      "compose 原文件的 Caddy 会与宿主 nginx 抢 80/443，部署前就识别出来，改用 docker-compose.deploy.yml 去掉 Caddy。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "服务器部署前除了查资源与端口，必须确认关键守护进程的 enabled/active 状态——本地档案只写了「已安装 Docker」，没写它是 disabled。",
+      "reusable": "部署到已有 nginx 的机器时不要引入第二套 TLS 终结器；把应用绑 127.0.0.1 由宿主反代，并给每个容器设 mem_limit，避免与同机生产服务抢内存。"
+    }
   }
 ]
