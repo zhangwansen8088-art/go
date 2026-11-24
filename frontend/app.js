@@ -1841,19 +1841,6 @@
   /* ---------- boot ---------- */
 
   function init() {
-    const input = $("#user-id");
-    if (input) input.value = state.userId || "";
-    const save = $("#save-user");
-    if (save) save.addEventListener("click", applyUser);
-    const newUser = $("#new-user");
-    if (newUser) newUser.addEventListener("click", createUser);
-    if (input) {
-      input.addEventListener("keydown", function (e) {
-        if (e.key === "Enter") applyUser();
-      });
-    }
-    const clear = $("#clear-user");
-    if (clear) clear.addEventListener("click", clearUser);
     $$(".tab").forEach(function (tab) {
       tab.addEventListener("click", function () {
         switchView(tab.dataset.view);
@@ -1863,7 +1850,85 @@
     if (apiBaseEl) {
       apiBaseEl.textContent = API_BASE ? "API " + API_BASE : "同源 API";
     }
-    render();
+    const signOut = $("#sign-out");
+    if (signOut) signOut.addEventListener("click", signOutRemote);
+    bootstrapSession();
+  }
+
+  /* ---------- login ---------- */
+
+  async function bootstrapSession() {
+    try {
+      const me = await api("/api/auth/me");
+      state.userId = String(me.user_id);
+      const who = $("#who");
+      if (who) who.textContent = me.email;
+      const out = $("#sign-out");
+      if (out) out.hidden = false;
+      render();
+    } catch (_) {
+      state.userId = "";
+      renderLogin("");
+    }
+  }
+
+  function renderLogin(message) {
+    const who = $("#who");
+    if (who) who.textContent = "";
+    const out = $("#sign-out");
+    if (out) out.hidden = true;
+    $("#app").innerHTML =
+      '<section class="panel login-card">' +
+      "<h2>登录</h2>" +
+      '<p class="hint">用邮箱和密码登录。身份由服务端的登录会话决定，不再需要手填用户 ID。</p>' +
+      '<div class="field"><label for="login-email">邮箱</label>' +
+      '<input id="login-email" type="email" autocomplete="username" /></div>' +
+      '<div class="field"><label for="login-password">密码</label>' +
+      '<input id="login-password" type="password" autocomplete="current-password" /></div>' +
+      '<div class="action-bar">' +
+      '<button id="login-submit" class="btn primary" type="button">登录</button>' +
+      '<span id="login-msg" class="msg"></span></div>' +
+      (message ? '<p class="hint bad">' + esc(message) + "</p>" : "") +
+      "</section>";
+    $("#login-submit").addEventListener("click", doLogin);
+    $("#login-password").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") doLogin();
+    });
+    const email = $("#login-email");
+    if (email) email.focus();
+  }
+
+  async function doLogin() {
+    const emailEl = $("#login-email");
+    const passwordEl = $("#login-password");
+    const email = emailEl ? emailEl.value.trim() : "";
+    const password = passwordEl ? passwordEl.value : "";
+    if (!email || !password) {
+      setMsg("login-msg", "邮箱和密码都要填。", "error");
+      return;
+    }
+    const button = $("#login-submit");
+    if (button) button.disabled = true;
+    try {
+      await api("/api/auth/login", {
+        method: "POST",
+        json: { email: email, password: password },
+      });
+      await bootstrapSession();
+    } catch (err) {
+      if (button) button.disabled = false;
+      setMsg("login-msg", err.message || "登录失败", "error");
+    }
+  }
+
+  async function signOutRemote() {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch (_) {
+      /* signing out locally is enough */
+    }
+    state.userId = "";
+    location.reload();
   }
 
   /* ---------- chat view ---------- */

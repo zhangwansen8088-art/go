@@ -14,25 +14,12 @@
         <span class="brand-sub">V1 控制台</span>
       </div>
       <div class="user-box">
-        <label for="user-id">用户 ID</label>
-        <input
-          id="user-id"
-          inputmode="numeric"
-          autocomplete="off"
-          placeholder="例如 1"
-          aria-describedby="user-hint"
-        />
-        <button id="save-user" class="btn primary" type="button">使用</button>
-        <button id="new-user" class="btn ghost" type="button" title="用邮箱新建一个用户">
-          新建
-        </button>
-        <button id="clear-user" class="btn ghost" type="button" title="清除本地保存的用户 ID">
-          清除
-        </button>
+        <span id="who" class="who"></span>
+        <button id="sign-out" class="btn ghost" type="button" hidden>退出</button>
       </div>
     </header>
     <p id="user-hint" class="user-hint">
-      V1 没有登录：第一次用点「新建」填邮箱，系统会创建用户并记在本地；已有用户 ID 时直接填。
+      登录后即可看到自己的对话、记忆与人格版本；身份由服务端的登录会话决定。
     </p>
 
     <div id="banner" class="banner" role="status" hidden></div>

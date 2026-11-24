@@ -11,6 +11,9 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     email: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    #: scrypt hash (see app.auth); NULL means "no password set yet" and can
+    #: never authenticate.
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: The persona snapshot the user chose to put in force; NULL means none.
     active_persona_version_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("persona_versions.id"), nullable=True

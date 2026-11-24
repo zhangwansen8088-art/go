@@ -121,3 +121,30 @@ def session(database_url, _schema_reset_engine):
     finally:
         db_session.rollback()
         db_session.close()
+
+
+@pytest.fixture(autouse=True)
+def _signed_in_as_the_claimed_user():
+    """Every test request counts as coming from the account it names.
+
+    Login itself is covered in ``tests/test_auth.py``. The other hundreds of
+    tests are about events, replies, distillation and so on; threading a
+    session cookie through each of them would bury the behaviour they exist to
+    pin. The middleware still runs — only the cookie lookup is replaced.
+
+    Uses its own MonkeyPatch instance on purpose: a test that calls
+    ``monkeypatch.undo()`` halfway through (several do, to prove a rollback
+    does not poison later requests) must not accidentally switch the login
+    bypass off with it.
+    """
+    from app import auth
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(auth, "ensure_self", lambda user_id, request: None)
+    patch.setattr(
+        auth,
+        "session_user_id",
+        lambda request: int(request.query_params.get("user_id", "1")),
+    )
+    yield
+    patch.undo()

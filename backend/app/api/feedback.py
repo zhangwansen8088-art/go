@@ -29,10 +29,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import get_session
 from app.models.event import Event
 from app.models.reply_candidate import ReplyCandidate
@@ -57,8 +58,11 @@ class FeedbackRequest(BaseModel):
 
 @router.post("/feedback", status_code=201)
 def record_feedback(
-    body: FeedbackRequest, session: Session = Depends(get_session)
+    body: FeedbackRequest,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> dict[str, object]:
+    auth.ensure_self(body.user_id, request)
     candidate = session.get(ReplyCandidate, body.candidate_id)
     if candidate is None:
         raise HTTPException(status_code=404, detail="candidate not found")

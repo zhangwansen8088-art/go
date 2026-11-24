@@ -142,6 +142,7 @@ def test_data_source_deleted_user_race_is_404_and_leaves_session_usable(
                 sources_api.CreateDataSourceRequest(
                     user_id=999999, kind="wechat_export", label="ghost"
                 ),
+                None,  # request: only the auth guard reads it, patched out here
                 session,
             )
         assert exc.value.status_code == 404

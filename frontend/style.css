@@ -122,6 +122,33 @@ body {
   font-size: 12px;
 }
 
+.who {
+  color: var(--muted);
+  font-size: 12.5px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.login-card {
+  max-width: 420px;
+  margin: 48px auto;
+}
+
+.login-card h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.login-card .field {
+  margin-top: 12px;
+}
+
+.login-card .field input {
+  width: 100%;
+}
+
 /* ---------- buttons ---------- */
 
 .btn {
@@ -362,6 +389,8 @@ body {
 
 .field input[type="text"],
 .field input[type="number"],
+.field input[type="email"],
+.field input[type="password"],
 .field input[type="file"] {
   padding: 7px 10px;
   border: 1px solid var(--border-strong);

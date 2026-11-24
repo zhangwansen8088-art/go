@@ -1,23 +1,26 @@
 """FastAPI application assembly.
 
-**Security note for V1.** There is no auth layer: every request states its
-``user_id`` explicitly and ownership is checked per object. Object ids are
-enumerable integers, so the API must not be exposed to the public internet as
-it stands, and cross-origin browser access is closed by default (the frontend
-is served same-origin). Set ``ALLOWED_ORIGINS`` only for a local separate
-static server; do not combine allow-all CORS, no auth and enumerable ids.
+**Authentication.** Every ``/api/*`` route except login/logout and the
+gateway webhooks requires a signed session cookie (see :mod:`app.auth`), and a
+request that names a ``user_id`` other than the signed-in one is refused. The
+gateway webhooks authenticate themselves (HMAC or secret header) and cannot
+carry a cookie. Cross-origin browser access stays closed unless
+``ALLOWED_ORIGINS`` names a separate static origin.
 """
 
 import logging
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import auth
+from app.api.auth import router as auth_router
 from app.api.conversations import router as conversations_router
 from app.api.data_sources import router as data_sources_router
 from app.api.events import router as events_router
@@ -64,9 +67,43 @@ def _configure_logging() -> None:
     )
 
 
+
+#: Routes that must work without a session: login/logout, and the platform
+#: webhooks, which authenticate with their own signature.
+_PUBLIC_API_PREFIXES = ("/api/auth/login", "/api/auth/logout", "/api/gateways/")
+
+
+def _install_auth_guard(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def _require_login(request: Request, call_next):  # type: ignore[no-untyped-def]
+        path = request.url.path
+        if not path.startswith("/api/"):
+            return await call_next(request)
+        if any(path.startswith(prefix) for prefix in _PUBLIC_API_PREFIXES):
+            return await call_next(request)
+
+        user_id = auth.session_user_id(request)
+        if user_id is None:
+            return JSONResponse(
+                status_code=401, content={"detail": "not signed in"}
+            )
+        # The session decides who the caller is; a request that names a
+        # different account is refused here rather than trusted downstream.
+        claimed = request.query_params.get("user_id")
+        if claimed is not None and (
+            not claimed.isdigit() or int(claimed) != user_id
+        ):
+            return JSONResponse(
+                status_code=403, content={"detail": "not your account"}
+            )
+        request.state.user_id = user_id
+        return await call_next(request)
+
+
 def create_app() -> FastAPI:
     _configure_logging()
     app = FastAPI(title="Super-agent API")
+    _install_auth_guard(app)
     origins = _allowed_origins()
     if origins:
         # Off by default: V1 has no auth and object ids are enumerable, so an
@@ -88,6 +125,7 @@ def create_app() -> FastAPI:
     app.include_router(data_sources_router)
     app.include_router(gateways_router)
     app.include_router(conversations_router)
+    app.include_router(auth_router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

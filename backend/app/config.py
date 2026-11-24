@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     #: V1 has no auth and ids are enumerable, so this must stay empty unless
     #: a separate static dev server is needed — never for a public deployment.
     allowed_origins: str = ""
+    #: Signs the login cookie. Unset means login is refused rather than
+    #: signed with an empty key; set a random 32+ char value in .env.
+    auth_secret: str | None = None
 
 
 settings = Settings()

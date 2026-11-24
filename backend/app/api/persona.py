@@ -36,11 +36,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import get_session
 from app.models.event import Event
 from app.models.persona import (
@@ -189,6 +190,7 @@ def _conflicts_for(session: Session, version_id: int) -> list[dict[str, str]]:
 @router.post("/distill", status_code=202)
 def distill(
     body: DistillRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict[str, object]:
     """Queue one distillation task for this user's current material.
@@ -198,6 +200,7 @@ def distill(
     instead of enqueueing a second distillation. A permanently failed task is
     retried under a ``:retry-N`` key so the material is never bricked.
     """
+    auth.ensure_self(body.user_id, request)
     if session.get(User, body.user_id) is None:
         raise HTTPException(status_code=404, detail="user not found")
 
@@ -282,9 +285,11 @@ def get_version(
 def activate_version(
     version_id: int,
     body: ActivateRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict[str, object]:
     """Make a ``ready`` version this user's active persona."""
+    auth.ensure_self(body.user_id, request)
     version = session.get(PersonaVersion, version_id)
     if version is None or version.user_id != body.user_id:
         raise HTTPException(status_code=404, detail="persona version not found")

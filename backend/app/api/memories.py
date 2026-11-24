@@ -34,11 +34,12 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import get_session
 from app.models.event import Event
 from app.models.memory import Memory
@@ -150,9 +151,11 @@ def list_pending_proposals(
 def review_proposal(
     proposal_id: int,
     body: ReviewRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict[str, object]:
     """Approve (create a memory) or reject one pending proposal."""
+    auth.ensure_self(body.user_id, request)
     proposal = session.get(MemoryProposal, proposal_id)
     # A proposal owned by someone else is indistinguishable from a missing
     # one: the caller must not learn that another user's row exists.
