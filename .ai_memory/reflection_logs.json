@@ -578,5 +578,18 @@
       "never_do_again": "命令里只要出现 git commit，先确认当前分支不是 main；这一步必须在动手前看，而不是被拦下后再拆。",
       "reusable": "改提示词会连带影响所有依赖提示词文本做匹配的测试假实现；改完先跑全量，e2e 会第一时间暴露。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T20:17:30.448340+00:00",
+    "task_description": "接入 WhatsApp Cloud API 并跑通收发闭环（收：手机发消息→入库→分析；发：选候选→回手机）",
+    "detours_and_failures": [
+      "在后台点了「验证并保存」就以为订阅完成，实际应用层订阅为空（GET /{app}/subscriptions 返回 data:[]）；必须显式 POST /{app}/subscriptions 建 object=whatsapp_business_account、fields=messages，同时 POST /{waba}/subscribed_apps。",
+      "我从截图手抄 access token，抄成残缺串，导致发送 401；正确做法是点复制按钮或在对话里拿完整值。",
+      "两次误判：先断言「不需要发布」，后又说「必须发布」；实际证据是库里已有真实 WhatsApp 消息（事件 6），说明投递一直正常——之前看日志窗口太短，还混进两条我自己签错名的 403 测试。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "判断「第三方没投递」前，先查数据库有没有该来源的事件、日志窗口是否覆盖这段时间、以及自己是否往同一路径发过测试请求；三者都可能造成假结论。",
+      "reusable": "WhatsApp Cloud API 接入的完整清单：WABA 订阅 + 应用层 subscriptions（object/fields）+ 回调验证 + 号码属于该 WABA + token 完整；缺任何一项都表现为「静默无投递」。"
+    }
   }
 ]
