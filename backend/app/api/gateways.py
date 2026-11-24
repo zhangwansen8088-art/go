@@ -190,7 +190,9 @@ async def receive_webhook(
             raise HTTPException(status_code=403, detail="invalid signature")
         messages = meta.parse_payload(platform, raw)
     if not messages:
-        # Meta expects 200 for anything it sent and we chose to ignore.
+        # Without this line, "200 with nothing stored" is indistinguishable
+        # from "nothing ever arrived" when debugging a live gateway.
+        logger.info("gateway %s delivery ignored: no parseable messages", platform)
         return {"received": 0, "imported": 0}
 
     source_id = conf["source_id"]
