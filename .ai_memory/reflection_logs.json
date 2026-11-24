@@ -514,5 +514,17 @@
       "never_do_again": "备份配完必须做一次真实恢复演练（灌进临时库看表数），否则「有备份」只是假设；这次演练确认 16 张表与 alembic 版本都在。",
       "reusable": "容器化数据库的备份在容器内执行 pg_dump（exec -T 管道直出），不依赖宿主机装 psql；备份脚本沿用同机既有的一套（同一把 backup_key、同一异地主机），cron 分钟错开避免同时打网络。"
     }
+  },
+  {
+    "timestamp": "2026-11-24T08:51:32.763067+00:00",
+    "task_description": "为线上 super-agent 配备份：容器内 pg_dump → 本机留 48 份 → 每小时 rsync 到 bak，并做恢复演练",
+    "detours_and_failures": [
+      "rsync --delete 只在下一轮才清远端旧文件，第一次跑完异地仍有 3 份历史文件，补跑一次才对齐。",
+      "安全分类器在本机多次瞬时故障（Auto mode could not evaluate），每次原样重试即通过。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "备份配完必须做一次真实恢复演练——把 dump 灌进临时库核对表数与 migration 版本；不做就只能说「有备份文件」，不能说「能恢复」。",
+      "reusable": "容器化数据库备份在容器内执行 pg_dump（exec -T 管道直出），宿主机不需要装 psql；轮转用 ls -1t | tail -n +49 | xargs rm，异地靠 --delete 自动跟随轮转。"
+    }
   }
 ]
