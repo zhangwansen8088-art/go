@@ -87,3 +87,5 @@ curl https://max-kefu.com/                           # 200（客服回归）
   `Retry-After`）。API 重启会清零；多副本部署时各副本各算各的
 - 客户端 IP 取 nginx 设置的 `X-Real-IP`；不读 `X-Forwarded-For` 的首项，
   那是客户端自己填的
+- 控制台「账号」页可把自己的数据导出为一个 JSON（`GET /api/export`，
+  只含本账号的数据）

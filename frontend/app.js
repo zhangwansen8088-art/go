@@ -1897,6 +1897,13 @@
       '<span id="pwd-msg" class="msg"></span>' +
       "</div></section>" +
       '<section class="panel">' +
+      '<div class="panel-head"><h2>导出我的数据</h2>' +
+      '<span class="sub">全部消息、回复、记忆与人格版本，打包成一个 JSON</span></div>' +
+      '<div class="action-bar">' +
+      '<button id="export-submit" class="btn" type="button">导出 JSON</button>' +
+      '<span id="export-msg" class="msg"></span></div>' +
+      "</section>" +
+      '<section class="panel">' +
       '<div class="panel-head"><h2>新建账号</h2>' +
       '<span class="sub">不填密码的账号暂时无法登录，需在服务器用 set_password 设置</span></div>' +
       '<div class="row">' +
@@ -1914,6 +1921,7 @@
       "</section>";
 
     $("#pwd-submit").addEventListener("click", changeOwnPassword);
+    $("#export-submit").addEventListener("click", exportMyData);
     $("#new-user-submit").addEventListener("click", createAccount);
     $("#accounts-refresh").addEventListener("click", loadAccounts);
     loadAccounts();
@@ -1948,6 +1956,36 @@
       setMsg("pwd-msg", "密码已更换。", "success");
     } catch (err) {
       setMsg("pwd-msg", "修改失败：" + err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function exportMyData() {
+    const button = $("#export-submit");
+    button.disabled = true;
+    setMsg("export-msg", "打包中…", "info");
+    try {
+      const data = await api("/api/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download =
+        "super-agent-export-" +
+        new Date().toISOString().slice(0, 10) +
+        ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 1000);
+      setMsg("export-msg", "已导出。", "success");
+    } catch (err) {
+      setMsg("export-msg", "导出失败：" + err.message, "error");
     } finally {
       button.disabled = false;
     }
