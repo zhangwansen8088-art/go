@@ -457,6 +457,37 @@ def _post_feedback_for_candidate(client, *, action: str = "accepted"):
     )
 
 
+def test_empty_model_answer_means_nothing_to_remember(
+    alembic_runner, session, monkeypatch
+):
+    """An empty answer is not a failure here.
+
+    Observed on a real model: when there is nothing worth remembering it
+    sometimes returns no content at all instead of ``{"memory": null}``. Empty
+    is retryable at the gateway, so treating it as an error burned three calls
+    and left a failed task for a perfectly ordinary message.
+    """
+    alembic_runner.upgrade("head")
+    user, event = _seed_user_with_event(session)
+    feedback = _seed_feedback(session, event)
+    task = _make_task(session, feedback)
+    session.commit()
+
+    def empty(system, user):
+        raise model_gateway.EmptyCompletion("empty content")
+
+    monkeypatch.setattr(model_gateway, "generate", empty)
+
+    outcome = orchestrator.run(session, task)
+    session.commit()
+
+    assert outcome.details.proposal_ids == []
+    assert (
+        session.execute(select(func.count()).select_from(MemoryProposal)).scalar_one()
+        == 0
+    )
+
+
 def test_feedback_post_runs_the_whole_proposal_chain(client, fake_gateway):
     """E2E: feedback enqueues a proposal task; a worker run stores a proposal.
 

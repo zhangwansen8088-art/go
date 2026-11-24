@@ -214,10 +214,29 @@ def run(session: Session, task: Task) -> ProposalResult:
     version = _extractor_version(task)
 
     with usage.record_model_calls(event.user_id, "memory_proposal"):
-        result = model_gateway.generate(
-            SYSTEM_PROMPT,
-            build_user_prompt(feedback, event),
-        )
+        try:
+            result = model_gateway.generate(
+                SYSTEM_PROMPT,
+                build_user_prompt(feedback, event),
+            )
+        except model_gateway.EmptyCompletion:
+            # For this workflow an empty answer means exactly what
+            # {"memory": null} means: nothing worth remembering. Empty is
+            # retryable at the gateway, so letting it through burned three
+            # calls and ended in a failed task for an ordinary message.
+            logger.info(
+                "memory proposal feedback_id=%s user_id=%s: empty answer, "
+                "nothing to remember",
+                feedback.id,
+                event.user_id,
+            )
+            return ProposalResult(
+                feedback_id=feedback.id,
+                user_id=event.user_id,
+                proposal_ids=[],
+                skipped=0,
+                result_ref=f"memory_proposals:{feedback.id}:{version}",
+            )
     memory, suggested_ids = parse_proposal(result.content)
 
     proposal_ids: list[int] = []
