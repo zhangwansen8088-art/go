@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
@@ -36,11 +37,35 @@ WEBHOOK = os.environ.get(
 )
 
 
+def _ssl_context() -> ssl.SSLContext | None:
+    """Prefer the OS trust store, then certifi, then Python's default.
+
+    A brand-new root (GoDaddy TLS Root CA - R1, used by api.telegram.org) is
+    trusted by the OS but missing from older certifi bundles, which shows up
+    as "self-signed certificate in certificate chain". ``truststore`` asks the
+    system instead, so this keeps working as roots roll over.
+    """
+    try:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        pass
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def _post(url: str, payload: dict, headers: dict[str, str], timeout: float) -> dict:
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode(), headers=headers
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(
+        request, timeout=timeout, context=_ssl_context()
+    ) as response:
         return json.load(response)
 
 

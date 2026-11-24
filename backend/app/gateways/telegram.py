@@ -15,6 +15,7 @@ Parsing is pure; download and send are the only network calls.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 import httpx
@@ -25,6 +26,11 @@ logger = logging.getLogger(__name__)
 
 _API = "https://api.telegram.org"
 _TIMEOUT_SECONDS = 30.0
+
+#: ``/start``, ``/new@my_bot``, ``/compact`` — Telegram control messages, not
+#: conversation. A live run stored ``/compact`` and analysed it, wasting a
+#: model call on something with nothing to distil.
+_COMMAND = re.compile(r"^/[A-Za-z0-9_]+(@[A-Za-z0-9_]+)?$")
 
 
 def _settings():
@@ -85,6 +91,8 @@ def parse_update(payload: dict) -> list[InboundMessage]:
 
     text = (message.get("text") or "").strip()
     if text:
+        if _COMMAND.match(text):
+            return []
         return [InboundMessage(text=text, **common)]
 
     voice = message.get("voice") or message.get("audio") or {}

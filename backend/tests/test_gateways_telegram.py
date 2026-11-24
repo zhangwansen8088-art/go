@@ -55,6 +55,23 @@ def test_photo_update_uses_the_largest_size():
     assert found[0].media_id == "big"
 
 
+def test_bot_commands_are_not_stored_as_conversation():
+    """`/new`, `/start`, `/compact` are control messages, not conversation.
+
+    A real run stored `/compact` as an event and spent a model call analysing
+    it. Commands have no meaning to distil, so they are dropped here.
+    """
+    assert telegram.parse_update(_update(text="/new")) == []
+    assert telegram.parse_update(_update(text="/compact")) == []
+    assert telegram.parse_update(_update(text="/start")) == []
+
+
+def test_a_slash_inside_a_sentence_is_still_a_message():
+    found = telegram.parse_update(_update(text="键盘上 / 这个键坏了"))
+    assert len(found) == 1
+    assert found[0].text == "键盘上 / 这个键坏了"
+
+
 def test_updates_without_a_message_are_ignored():
     assert telegram.parse_update({"update_id": 2, "edited_message": {"text": "x"}}) == []
     assert telegram.parse_update({}) == []

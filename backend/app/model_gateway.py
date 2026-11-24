@@ -239,10 +239,15 @@ class Gateway:
 
     @classmethod
     def from_settings(cls, settings: Any) -> "Gateway":
-        """Build from :mod:`app.config`; a missing field fails loudly."""
+        """Build from :mod:`app.config`; a missing field fails loudly.
+
+        ``model_api_key`` is deliberately not required: a local gateway such
+        as Ollama needs none, and .env.example documents that it may stay
+        empty. Requiring it turned every local run into "not configured".
+        """
         missing = [
             name
-            for name in ("model_base_url", "model_name", "model_api_key")
+            for name in ("model_base_url", "model_name")
             if not getattr(settings, name, None)
         ]
         if missing:
@@ -253,7 +258,7 @@ class Gateway:
         return cls(
             base_url=settings.model_base_url,
             model=settings.model_name,
-            api_key=settings.model_api_key,
+            api_key=settings.model_api_key or "",
         )
 
     def close(self) -> None:
@@ -326,13 +331,15 @@ class Gateway:
         }
 
         started = time.monotonic()
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            # A local gateway (Ollama) needs no key; sending "Bearer " with an
+            # empty key is worse than sending no header at all.
+            headers["Authorization"] = f"Bearer {self.api_key}"
         try:
             response = self._client.post(
                 f"{self.base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
+                headers=headers,
                 json=payload,
             )
         except httpx.HTTPError as exc:

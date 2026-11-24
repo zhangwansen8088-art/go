@@ -149,10 +149,10 @@ curl -s "localhost:8000/api/events?user_id=1" | head -c 400
 ## 7. 生成候选回复
 
 ```bash
-curl -s -X POST "localhost:8000/api/replies/1/replies?user_id=1" -i | head -5
+curl -s -X POST "localhost:8000/api/events/1/replies?user_id=1" -i | head -5
 # => 202 Accepted，响应里带着 request_id
 
-sleep 30 && curl -s "localhost:8000/api/replies/1/replies?user_id=1"
+sleep 30 && curl -s "localhost:8000/api/events/1/replies?user_id=1"
 ```
 
 **预期**：返回 3 条候选回复，切题、口吻自然
