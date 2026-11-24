@@ -1,0 +1,58 @@
+# super-agent 部署（119.28.202.231）
+
+上线日期：2026-11-24　域名：https://zhangwansen.vip（HTTP Basic Auth）
+
+## 布局
+
+```
+/opt/super-agent/            代码 + .env(600) + docker-compose.deploy.yml
+/opt/记忆与人格蒸馏/           pyproject 里的 ../../ 路径依赖，必须平级
+```
+
+## 服务
+
+`docker compose -f docker-compose.deploy.yml`（**不用**默认 compose：它含 Caddy，会和宿主 nginx 抢 80/443）
+
+| 容器 | 说明 | 内存上限 |
+|---|---|---|
+| postgres | 数据卷 `super-agent_pgdata` | 512m |
+| redis | AOF，noeviction | 192m |
+| api | 仅绑 `127.0.0.1:8000`，启动时跑 alembic | 512m |
+| worker | 任务执行 | 768m |
+| relay | outbox + 租约回收 | 256m |
+
+nginx 站点 `/etc/nginx/sites-available/super-agent` → 反代 8000；
+`/api/gateways/*` 豁免 Basic Auth（网关自带签名/密钥校验），其余全部要登录。
+
+## 常用命令
+
+```bash
+cd /opt/super-agent
+sudo docker compose -f docker-compose.deploy.yml ps
+sudo docker compose -f docker-compose.deploy.yml logs -f api worker
+sudo docker compose -f docker-compose.deploy.yml up -d --build   # 更新代码后
+```
+
+更新流程：本机改代码并推 → `rsync` 到 `/opt/` → `up -d --build`。
+
+## 冒烟（期望值）
+
+```bash
+curl -u max:<密码> https://zhangwansen.vip/health   # 200
+curl              https://zhangwansen.vip/          # 401
+curl              https://max-kefu.com/             # 200（客服回归）
+```
+
+## 回退
+
+1. 停栈：`sudo docker compose -f docker-compose.deploy.yml down`（数据卷保留）
+2. 撤站点：`sudo rm /etc/nginx/sites-enabled/super-agent && sudo systemctl reload nginx`
+3. 客服 nginx 配置有备份：`/etc/nginx/sites-available/kefu.bak-<时间戳>`
+4. 彻底清除：`down -v` 删数据卷（会丢所有聊天记录与人格版本）
+
+## 注意
+
+- Docker 原先 `disabled`，本次已 `enable --now`（开机自启）
+- 证书由 certbot 管理，续期自动（`systemctl list-timers | grep certbot`）
+- 模型走云端 `deepseek-flash`，`MEM_LLM_REASONING_EFFORT=low`（思考模型不吃光输出预算）
+- V1 无登录：**不能去掉 Basic Auth**，否则 id 可枚举，等于公开所有数据

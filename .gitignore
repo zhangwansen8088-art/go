@@ -13,3 +13,6 @@ backups/
 
 # Sidecar model weights (hundreds of MB; downloaded by the README steps)
 tools/asr/models/
+
+# Basic Auth credentials for the deployment
+deploy/.htpasswd-super-agent

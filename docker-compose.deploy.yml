@@ -1,0 +1,101 @@
+# Production deployment for 119.28.202.231 (design §10, minus Caddy).
+#
+# Differences from docker-compose.yml:
+#   * no caddy: the host already runs nginx on 80/443 for max-kefu.com, and a
+#     second TLS terminator cannot share those ports. nginx proxies to the api
+#     instead (see deploy/nginx-super-agent.conf).
+#   * api binds 127.0.0.1:8000 and publishes no public port.
+#   * every service has a memory limit: the box has 3.7 GB total and already
+#     runs the support system and the energy bot.
+#
+# Layout requirement is unchanged: backend/pyproject.toml depends on
+# ../../记忆与人格蒸馏, so both projects live side by side under /opt/.
+name: super-agent
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+    additional_contexts:
+      mem_persona: ../记忆与人格蒸馏
+  image: super-agent-backend:prod
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    mem_limit: 512m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker_main"]
+    mem_limit: 768m
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  relay:
+    <<: *app
+    command: ["python", "-m", "app.relay_main"]
+    mem_limit: 256m
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
