@@ -45,6 +45,7 @@ from sqlalchemy.orm import Session
 
 from app import embeddings, model_gateway, usage
 from app.model_gateway import PermanentTaskError
+from app.message_clip import clip_message
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
 from app.models.memory import Memory
@@ -158,7 +159,7 @@ def _latest_analysis(session: Session, event_id: int) -> EventAnalysis | None:
 
 def build_user_prompt(event: Event, analysis: EventAnalysis | None) -> str:
     """The model input: the message plus any analysis already available."""
-    lines = [f"sender: {event.sender}", f"message: {event.content}"]
+    lines = [f"sender: {event.sender}", f"message: {clip_message(event.content)}"]
     if analysis is not None:
         if analysis.summary:
             lines.append(f"summary: {analysis.summary}")

@@ -48,6 +48,7 @@ from sqlalchemy.orm import Session
 
 from app import persona_store, usage
 from app.model_gateway import PermanentTaskError
+from app.message_clip import clip_message
 from app.models.event import Event
 from app.models.persona import PersonaVersion
 from app.models.task import Task
@@ -145,7 +146,7 @@ def _load_material(session: Session, user_id: int) -> list[persona_store.Materia
 def _as_message(material: persona_store.MaterialEvent) -> Message:
     return Message(
         sender=material.sender,
-        text=material.content,
+        text=clip_message(material.content),
         ts=material.happened_at,
         platform="super-agent",
     )

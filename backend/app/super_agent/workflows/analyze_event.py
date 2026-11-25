@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app import model_gateway, usage
 from app.model_gateway import PermanentTaskError
+from app.message_clip import clip_message
 from app.models.event import Event
 from app.models.event_analysis import EventAnalysis
 from app.models.task import Task
@@ -105,7 +106,7 @@ def _load_event(session: Session, task: Task) -> Event:
 
 def build_user_prompt(event: Event) -> str:
     """The model input. One message, nothing else — kept deterministic."""
-    return f"sender: {event.sender}\nmessage: {event.content}"
+    return f"sender: {event.sender}\nmessage: {clip_message(event.content)}"
 
 
 def _decode_json(content: str) -> object:
