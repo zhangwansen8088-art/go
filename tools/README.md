@@ -8,3 +8,14 @@
 ```bash
 ACCEPT_EMAIL=you@example.com ACCEPT_PASSWORD='...' python3 tools/acceptance.py
 ```
+
+## preflight.py
+
+收尾预检（《代码审查风险清单》中可机械检查的部分）：
+
+```bash
+python3 tools/preflight.py
+```
+
+检查四类问题：httpx 调用缺 timeout、遗留 console/print/TODO、受控文件里的疑似密钥、
+`.env.example` 里“可选数字配置为空但未做空值处理”。只做静态扫描，不替代测试与冒烟。
