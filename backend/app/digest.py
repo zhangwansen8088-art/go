@@ -67,7 +67,14 @@ def enqueue_due(session: Session, now: datetime | None = None) -> int:
         existing = session.execute(
             select(Task.id).where(Task.idempotency_key == key)
         ).scalar_one_or_none()
-        create_task(session, "daily_digest", key, {"user_id": user_id})
+        create_task(
+            session,
+            "daily_digest",
+            key,
+            # The local day this task is for: a retry after midnight must
+            # still summarise the day it was queued for.
+            {"user_id": user_id, "day": day},
+        )
         if existing is None:
             created += 1
     return created
