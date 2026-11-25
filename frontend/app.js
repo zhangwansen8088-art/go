@@ -2351,6 +2351,13 @@
       if (state.chat.key) loadThread();
     });
     $("#composer-send").addEventListener("click", sendCompose);
+    $("#composer-text").addEventListener("keydown", function (e) {
+      // Enter sends, Shift+Enter keeps the newline.
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendCompose();
+      }
+    });
 
     loadConversations();
     if (state.chat.key) {
