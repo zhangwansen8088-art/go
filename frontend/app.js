@@ -883,6 +883,17 @@
     render();
   }
 
+  // Switching tabs normally re-renders the active view; a memory's evidence
+  // link must also move the tab selection to 事件 or the detail would never
+  // be shown.
+  function openEventFromAnywhere(id) {
+    state.view = "events";
+    $$(".tab").forEach(function (tab) {
+      tab.classList.toggle("active", tab.dataset.view === "events");
+    });
+    openEvent(id);
+  }
+
   function closeDetail() {
     stopAllTimers();
     state.detailEventId = null;
@@ -1456,13 +1467,36 @@
           esc(fmtTime(memory.approved_at)) + "</span>" +
           '<span>证据 ' + (memory.source_event_ids || []).length + " 条</span></div>" +
           '<div class="version-actions">' +
+          ((memory.source_event_ids || []).length
+            ? '<button class="btn small" type="button" data-evidence-toggle="' +
+              memory.id +
+              '">查看证据</button>'
+            : "") +
           '<button class="btn small" type="button" data-edit-memory="' +
           memory.id +
           '">编辑</button>' +
           '<button class="btn small danger" type="button" data-delete-memory="' +
           memory.id +
           '">删除</button>' +
-          "</div></div>"
+          "</div>" +
+          ((memory.source_event_ids || []).length
+            ? '<div class="claim-group" data-evidence-list="' +
+              memory.id +
+              '" hidden><h4>证据消息</h4><ul>' +
+              memory.source_event_ids
+                .map(function (eventId) {
+                  return (
+                    '<li><button class="btn small ghost" type="button" data-open-event="' +
+                    eventId +
+                    '">事件 #' +
+                    eventId +
+                    "</button></li>"
+                  );
+                })
+                .join("") +
+              "</ul></div>"
+            : "") +
+          "</div>"
         );
       })
       .join("");
@@ -1475,6 +1509,19 @@
     list.querySelectorAll("[data-delete-memory]").forEach(function (button) {
       button.addEventListener("click", function () {
         deleteMemory(Number(button.dataset.deleteMemory));
+      });
+    });
+    list.querySelectorAll("[data-evidence-toggle]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        const panel = list.querySelector(
+          '[data-evidence-list="' + button.dataset.evidenceToggle + '"]'
+        );
+        if (panel) panel.hidden = !panel.hidden;
+      });
+    });
+    list.querySelectorAll("[data-open-event]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        openEventFromAnywhere(Number(button.dataset.openEvent));
       });
     });
   }
