@@ -899,6 +899,24 @@
     render();
   }
 
+  // Evidence toggles are plain HTML; every place that injects them must bind
+  // them, including the cached detail re-render below.
+  function attachEvidenceHandlers(scope) {
+    scope.querySelectorAll("[data-evidence-toggle]").forEach(function (toggle) {
+      toggle.addEventListener("click", function () {
+        const panel = scope.querySelector(
+          '[data-evidence-list="' + toggle.dataset.evidenceToggle + '"]'
+        );
+        if (panel) panel.hidden = !panel.hidden;
+      });
+    });
+    scope.querySelectorAll("[data-open-event]").forEach(function (link) {
+      link.addEventListener("click", function () {
+        openEventFromAnywhere(Number(link.dataset.openEvent));
+      });
+    });
+  }
+
   // Switching tabs normally re-renders the active view; a memory's evidence
   // link must also move the tab selection to 事件 or the detail would never
   // be shown.
@@ -1965,6 +1983,7 @@
         box.innerHTML =
           state.versionDetailHtml.get(v.id) ||
           '<div class="empty">展开以加载结论…</div>';
+        attachEvidenceHandlers(box);
         card.appendChild(box);
       }
 
@@ -2008,6 +2027,7 @@
       const html = renderVersionDetail(detail);
       state.versionDetailHtml.set(versionId, html);
       box.innerHTML = html;
+      attachEvidenceHandlers(box);
     } catch (err) {
       box.innerHTML =
         '<div class="hint bad">加载版本详情失败：' + esc(err.message) + "</div>";
@@ -2045,15 +2065,36 @@
         "（" + groups.get(dimension).length + "）" +
         "</h4><ul>";
       groups.get(dimension).forEach(function (claim) {
-        const evidence = (claim.evidence_event_ids || []).length;
+        const ids = claim.evidence_event_ids || [];
         html +=
           "<li>" +
           esc(claim.text) +
           ' <span class="event-meta">（' +
           esc(claim.evidence_level || "?") +
           " · 证据 " +
-          evidence +
-          " 条）</span></li>";
+          ids.length +
+          " 条）</span>" +
+          (ids.length
+            ? ' <button class="btn small ghost" type="button" data-evidence-toggle="c' +
+              esc(claim.id) +
+              '">查看证据</button>' +
+              '<div class="claim-group" data-evidence-list="c' +
+              esc(claim.id) +
+              '" hidden><ul>' +
+              ids
+                .map(function (eventId) {
+                  return (
+                    '<li><button class="btn small ghost" type="button" data-open-event="' +
+                    eventId +
+                    '">事件 #' +
+                    eventId +
+                    "</button></li>"
+                  );
+                })
+                .join("") +
+              "</ul></div>"
+            : "") +
+          "</li>";
       });
       html += "</ul></div>";
     });
