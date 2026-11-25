@@ -1066,6 +1066,12 @@
       esc(fmtTime(event.happened_at)) +
       "</dd>" +
       "<dt>数据源</dt><dd>" +
+      (event.source_label || event.source_kind
+        ? esc(event.source_label || event.source_kind) +
+          "（" +
+          esc(event.source_kind || "") +
+          "）#" 
+        : "#") +
       esc(event.source_id) +
       "</dd>" +
       "<dt>候选数</dt><dd>" +
