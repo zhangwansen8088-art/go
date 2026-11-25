@@ -67,7 +67,8 @@ def create_user(
     body: CreateUserRequest, session: Session = Depends(get_session)
 ) -> dict[str, object]:
     """Create one user; returns ``{id, email}``."""
-    email = body.email.strip()
+    # One identifier, one case: mixed case must not create a second account.
+    email = body.email.strip().lower()
     if not email:
         raise HTTPException(status_code=422, detail="email must not be empty")
 
