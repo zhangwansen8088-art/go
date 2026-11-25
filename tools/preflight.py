@@ -99,6 +99,18 @@ def check_secrets() -> None:
                 )
 
 
+def check_frontend_escaping() -> None:
+    """User content must reach the DOM through esc() or textContent."""
+    script = ROOT / "tools" / "check_escape.py"
+    if not script.is_file():
+        return
+    result = subprocess.run(
+        [sys.executable, str(script)], cwd=ROOT, capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        problems.append("前端转义：\n" + (result.stdout + result.stderr).strip())
+
+
 def check_env_example_blanks() -> None:
     env_example = ROOT / ".env.example"
     config = BACKEND / "app" / "config.py"
@@ -136,13 +148,14 @@ def main() -> int:
     check_httpx_timeouts()
     check_debug_leftovers()
     check_secrets()
+    check_frontend_escaping()
     check_env_example_blanks()
     if problems:
         print(f"FAIL {len(problems)} 项：")
         for problem in problems:
             print(" -", problem)
         return 1
-    print("OK：httpx 超时、调试残留、密钥、空值配置四项均通过")
+    print("OK：httpx 超时、调试残留、密钥、前端转义、空值配置五项均通过")
     return 0
 
 
