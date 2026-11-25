@@ -39,12 +39,14 @@ services:
       retries: 12
     restart: unless-stopped
 
+  # Docker Hub dropped the upstream minio/minio image; the Bitnami build of
+  # the same server is pinned by digest instead of a moving tag.
   minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
+    image: bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
     environment:
       MINIO_ROOT_USER: ${MEDIA_ACCESS_KEY:?set MEDIA_ACCESS_KEY in .env}
       MINIO_ROOT_PASSWORD: ${MEDIA_SECRET_KEY:?set MEDIA_SECRET_KEY in .env}
+      MINIO_DEFAULT_BUCKETS: ${MEDIA_BUCKET:-super-agent-media}
     volumes:
       - mediadata:/data
     ports:
