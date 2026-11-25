@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -93,6 +94,29 @@ class Settings(BaseSettings):
     #: one person's chat. Unset keeps the single-user behaviour (all accounts).
     digest_user_id: int | None = None
     notify_user_id: int | None = None
+
+    #: Lines like ``WHATSAPP_USER_ID=`` in .env mean "not set"; without this,
+    #: pydantic tries to parse the empty string as a number and the app does
+    #: not start at all. Same for the optional price fields.
+    _BLANK_MEANS_UNSET = (
+        "whatsapp_user_id",
+        "whatsapp_source_id",
+        "facebook_user_id",
+        "facebook_source_id",
+        "telegram_user_id",
+        "telegram_source_id",
+        "digest_user_id",
+        "notify_user_id",
+        "model_input_price_per_m",
+        "model_output_price_per_m",
+    )
+
+    @field_validator(*_BLANK_MEANS_UNSET, mode="before")
+    @classmethod
+    def _blank_is_none(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 settings = Settings()
