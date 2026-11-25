@@ -33,6 +33,7 @@ from app.super_agent.workflows import (
     daily_digest,
     distill_persona,
     generate_reply,
+    inbound_notice,
     propose_memory,
 )
 
@@ -53,6 +54,7 @@ WORKFLOWS: dict[str, ModuleType] = {
     "memory_proposal": propose_memory,
     "persona_distillation": distill_persona,
     "daily_digest": daily_digest,
+    "inbound_notice": inbound_notice,
 }
 
 

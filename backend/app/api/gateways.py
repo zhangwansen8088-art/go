@@ -37,6 +37,7 @@ from app.gateways import meta
 from app.imports.text_export import external_id_for
 from app.models.event import Event
 from app.models.source import DataSource
+from app.notify import queue_notice
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +260,7 @@ async def receive_webhook(
         session.add(event)
         session.flush()
         _queue_event_analysis(session, event)
+        queue_notice(session, event, platform)
         imported += 1
     session.commit()
 

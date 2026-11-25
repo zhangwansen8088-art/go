@@ -102,6 +102,9 @@ curl https://max-kefu.com/                           # 200（客服回归）
 - 「账号」页可删除自己的账号（`DELETE /api/users/me`，要输当前密码）：
   连同消息、记忆、人格版本与相关任务一起删掉，无法恢复。**至少保留一个
   账号**，全部删光后只能进服务器用 SQL 重建
+- 新消息提醒（可选）：`NOTIFY_ENABLED=true` + `NOTIFY_CHAT_ID=<Telegram chat>`，
+  每条网关新消息发一条 Telegram（平台+发送人+预览）；`NOTIFY_QUIET_START/END`
+  是本地时间的免打扰窗口（可跨零点，相等即关闭）。改动后重建 `api worker`
 - 每日摘要（可选）：`.env` 里设 `DIGEST_ENABLED=true`、`DIGEST_CHAT_ID=<Telegram chat>`
   即开启，`DIGEST_HOUR=21`、`DIGEST_TIMEZONE=Asia/Shanghai` 控制时间；
   relay 每分钟查一次、按 `daily-digest:{user}:{日期}` 幂等只建一次任务，
