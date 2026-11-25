@@ -123,6 +123,10 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    # A request URL can carry a secret in its path or query (the Telegram bot
+    # token does), so the HTTP client loggers stay quiet below WARNING.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
     poll = _positive_float("RELAY_POLL_INTERVAL_SECONDS", DEFAULT_POLL_SECONDS)
     reap_every = _positive_float("RELAY_REAP_INTERVAL_SECONDS", DEFAULT_REAP_SECONDS)

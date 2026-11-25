@@ -60,6 +60,12 @@ def _configure_logging() -> None:
     the default WARNING level, which made a live gateway impossible to debug
     from ``docker logs``.
     """
+    # A request URL can carry a secret in its path or query (the Telegram bot
+    # token does), so the HTTP client loggers stay quiet below WARNING. This
+    # runs before the early return: under pytest a root handler already exists
+    # and basicConfig is skipped, but the levels must still be applied.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     if logging.getLogger().handlers:
         return
     logging.basicConfig(

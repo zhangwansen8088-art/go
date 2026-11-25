@@ -78,3 +78,12 @@ def test_logout_all_ends_other_sessions_and_keeps_this_one(client):
 
     with TestClient(create_app(), cookies={auth.SESSION_COOKIE: old_cookie}) as other:
         assert other.get("/api/auth/me").status_code == 401
+
+
+def test_http_client_loggers_stay_below_info(client):
+    # Request URLs can contain the Telegram bot token; INFO-level httpx logs
+    # would write it to disk on every send.
+    import logging
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
