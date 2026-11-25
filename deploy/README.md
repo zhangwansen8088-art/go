@@ -118,3 +118,11 @@ curl https://max-kefu.com/                           # 200（客服回归）
   即开启，`DIGEST_HOUR=21`、`DIGEST_TIMEZONE=Asia/Shanghai` 控制时间；
   relay 每分钟查一次、按 `daily-digest:{user}:{日期}` 幂等只建一次任务，
   当天没有新消息就不发。改动后重建 `api relay worker`
+
+- 每日记忆整理（可选）：`.env` 里设 `TIDY_ENABLED=true` 即开启，`TIDY_HOUR=23`
+  （本地时间，跟 `DIGEST_TIMEZONE` 走，故意晚于摘要），`TIDY_USER_ID` 留空表示
+  所有账号。relay 每分钟查一次、按 `daily-tidy:{user}:{日期}` 幂等只建一次任务；
+  当天没有消息就不调模型。产物是**待审核候选**（`memory_proposals`），带
+  `contact_id`（是谁的事）与 `conflict_memory_id`（与哪条已批准记忆可能冲突，
+  只标记不覆盖）；批准时才写 `memories`，并把联系人一起带过去。改动后重建
+  `relay worker`
