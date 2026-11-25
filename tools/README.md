@@ -17,5 +17,6 @@ ACCEPT_EMAIL=you@example.com ACCEPT_PASSWORD='...' python3 tools/acceptance.py
 python3 tools/preflight.py
 ```
 
-检查四类问题：httpx 调用缺 timeout、遗留 console/print/TODO、受控文件里的疑似密钥、
-`.env.example` 里“可选数字配置为空但未做空值处理”。只做静态扫描，不替代测试与冒烟。
+检查五类问题：httpx 调用缺 timeout、遗留 console/print/TODO、受控文件里的疑似密钥、
+`.env.example` 里“可选数字配置为空但未做空值处理”、前端用户内容是否经 `esc()` 或
+`textContent` 进入 DOM（调用 `tools/check_escape.py`）。只做静态扫描，不替代测试与冒烟。
