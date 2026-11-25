@@ -328,6 +328,8 @@
       '<button id="import-btn" class="btn primary" type="button">导入</button>' +
       '<span id="import-msg" class="msg"></span>' +
       "</div>" +
+      '<div id="source-list" class="version-list" style="margin-top:12px">' +
+      '<div class="empty">加载数据源…</div></div>' +
       "</section>" +
       '<section class="panel">' +
       '<div class="panel-head"><h2>事件</h2><span class="sub" id="events-poll"></span>' +
@@ -381,6 +383,7 @@
       setMsg("import-msg", "", "info");
     });
     loadEvents();
+    loadSources();
     loadUsage();
   }
 
@@ -569,13 +572,17 @@
       setMsg("import-msg", "请先填写要撤销的数据源 ID。", "error");
       return;
     }
+    await _revokeSource(sourceId, $("#revoke-source"));
+  }
+
+  async function _revokeSource(sourceId, button) {
+    if (!requireUserId()) return;
 
     const confirmed = window.confirm(
       "撤销数据源 " + sourceId + "？\n撤销后这个来源的新导入会被拒绝；已导入的事件保留。"
     );
     if (!confirmed) return;
 
-    const button = $("#revoke-source");
     if (button) button.disabled = true;
     try {
       await api("/api/data-sources/" + sourceId + "/revoke", {
@@ -587,11 +594,83 @@
         "数据源 " + sourceId + " 已撤销，之后从这个来源导入会被拒绝。",
         "success"
       );
+      loadSources();
     } catch (err) {
       setMsg("import-msg", "撤销失败：" + err.message, "error");
     } finally {
       if (button) button.disabled = false;
     }
+  }
+
+  async function loadSources() {
+    if (!requireUserId()) return;
+    const box = $("#source-list");
+    if (!box) return;
+    let sources;
+    try {
+      sources = await api(
+        "/api/data-sources?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      box.innerHTML =
+        '<div class="empty">读取数据源失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (!sources.length) {
+      box.innerHTML =
+        '<div class="empty">还没有数据源；点上面的“新建”创建第一个。</div>';
+      return;
+    }
+    box.innerHTML = sources
+      .map(function (source) {
+        return (
+          '<div class="version"><div class="version-head">' +
+          '<span class="badge ' +
+          (source.revoked ? "failed" : "active") +
+          '">' +
+          (source.revoked ? "已撤销" : "可用") +
+          "</span>" +
+          '<span class="version-title">' +
+          esc(source.label) +
+          "</span>" +
+          '<span class="event-meta">#' +
+          source.id +
+          " · " +
+          esc(source.kind) +
+          "</span></div>" +
+          '<div class="version-meta"><span>' +
+          source.event_count +
+          " 条消息</span></div>" +
+          (source.revoked
+            ? ""
+            : '<div class="version-actions">' +
+              '<button class="btn small" type="button" data-use-source="' +
+              source.id +
+              '">使用</button>' +
+              '<button class="btn small danger" type="button" data-revoke-source="' +
+              source.id +
+              '">撤销</button></div>') +
+          "</div>"
+        );
+      })
+      .join("");
+    box.querySelectorAll("[data-use-source]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        useSource(Number(button.dataset.useSource));
+      });
+    });
+    box.querySelectorAll("[data-revoke-source]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        _revokeSource(Number(button.dataset.revokeSource), button);
+      });
+    });
+  }
+
+  function useSource(sourceId) {
+    const input = $("#source-id");
+    if (input) input.value = sourceId;
+    writeSaved(SOURCE_KEY, String(sourceId));
+    setMsg("import-msg", "已选用数据源 " + sourceId + "。", "success");
   }
 
   async function createDataSource() {
@@ -628,6 +707,7 @@
         "已创建数据源 " + data.id + "（" + data.label + "），现在可以导入文件了。",
         "success"
       );
+      loadSources();
     } catch (err) {
       setMsg("import-msg", "创建数据源失败：" + err.message, "error");
     }
@@ -665,6 +745,7 @@
       );
       fileInput.value = "";
       await loadEvents();
+      loadSources();
     } catch (err) {
       setMsg("import-msg", "导入失败：" + err.message, "error");
     } finally {

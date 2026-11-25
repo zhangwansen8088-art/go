@@ -18,11 +18,13 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth
 from app.db import get_session
+from app.models.event import Event
 from app.models.source import DataSource
 from app.models.user import User
 
@@ -42,6 +44,40 @@ class RevokeDataSourceRequest(BaseModel):
 def _user_exists(session: Session, user_id: int) -> bool:
     """Named helper so the foreign-key race path can be tested directly."""
     return session.get(User, user_id) is not None
+
+
+@router.get("/data-sources")
+def list_data_sources(
+    user_id: int, session: Session = Depends(get_session)
+) -> list[dict[str, object]]:
+    """This user's sources, oldest first, with how many live events each holds.
+
+    Revoked sources are included: the import form needs to show *why* a
+    source it remembers can no longer be used.
+    """
+    counts = dict(
+        session.execute(
+            select(Event.source_id, func.count())
+            .where(Event.user_id == user_id, Event.deleted_at.is_(None))
+            .group_by(Event.source_id)
+        ).all()
+    )
+    rows = session.execute(
+        select(DataSource)
+        .where(DataSource.user_id == user_id)
+        .order_by(DataSource.id)
+    ).scalars()
+    return [
+        {
+            "id": source.id,
+            "kind": source.kind,
+            "label": source.label,
+            "granted_at": source.granted_at,
+            "revoked": source.revoked_at is not None,
+            "event_count": counts.get(source.id, 0),
+        }
+        for source in rows
+    ]
 
 
 @router.post("/data-sources", status_code=201)
