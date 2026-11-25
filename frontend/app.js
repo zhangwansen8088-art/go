@@ -2848,6 +2848,11 @@
     if (sub) sub.textContent = state.chat.platform;
     const composer = $("#composer");
     if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
+    // Keep the reader where they were: auto-scroll only on the first paint or
+    // when they were already at the bottom.
+    const nearBottom =
+      body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+    const hadContent = body.scrollHeight > body.clientHeight;
     body.innerHTML = '<div class="empty">加载中…</div>';
 
     let events;
@@ -2874,6 +2879,7 @@
         generateReplies(Number(btn.dataset.gen));
       });
     });
+    if (!hadContent || nearBottom) body.scrollTop = body.scrollHeight;
   }
 
   function messageHtml(ev) {
