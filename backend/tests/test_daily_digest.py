@@ -147,3 +147,29 @@ def test_digest_sends_nothing_on_an_empty_day(database_url, settings_on, monkeyp
 
     assert result.sent is False
     assert sent == []
+
+
+def test_only_the_configured_account_gets_a_digest(database_url, settings_on):
+    from app.db import SessionLocal
+    from app.digest import enqueue_due
+
+    main = _user()
+    other = _user()
+    settings_on.digest_user_id = main
+    day = datetime(2026, 11, 26, 21, 30, tzinfo=TZ)
+
+    from sqlalchemy import select
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        enqueue_due(session, day)
+        session.commit()
+        payloads = [
+            row.payload.get("user_id")
+            for row in session.execute(
+                select(Task).where(Task.task_type == "daily_digest")
+            ).scalars()
+        ]
+
+    assert main in payloads
+    assert other not in payloads

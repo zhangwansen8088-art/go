@@ -56,8 +56,13 @@ def enqueue_due(session: Session, now: datetime | None = None) -> int:
         return 0
 
     day = local.date().isoformat()
+    query = select(User.id).order_by(User.id)
+    if settings.digest_user_id is not None:
+        # One chat belongs to one account: without this, a deployment with
+        # several accounts would mail everyone's day to whoever owns the chat.
+        query = query.where(User.id == settings.digest_user_id)
     created = 0
-    for user_id in session.execute(select(User.id).order_by(User.id)).scalars():
+    for user_id in session.execute(query).scalars():
         key = f"daily-digest:{user_id}:{day}"
         existing = session.execute(
             select(Task.id).where(Task.idempotency_key == key)

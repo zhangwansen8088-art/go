@@ -79,6 +79,11 @@ def run(session: Session, task: Task) -> NoticeResult:
     if event is None or event.deleted_at is not None:
         return NoticeResult(event_id=event_id, sent=False, result_ref=None)
 
+    # The chat belongs to one account; another account's traffic must not land
+    # in it (unset keeps the single-user behaviour).
+    if settings.notify_user_id is not None and event.user_id != settings.notify_user_id:
+        return NoticeResult(event_id=event_id, sent=False, result_ref=None)
+
     if is_quiet(datetime.now(timezone.utc)):
         return NoticeResult(event_id=event_id, sent=False, result_ref=None)
 

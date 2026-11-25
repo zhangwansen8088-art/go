@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     notify_timezone: str = "Asia/Shanghai"
     notify_quiet_start: int = 23
     notify_quiet_end: int = 8
+    #: Which account the single Telegram chat belongs to. When set, digests
+    #: and notices are sent only for that account — with several accounts on
+    #: one deployment, an unfiltered digest would put everyone's messages in
+    #: one person's chat. Unset keeps the single-user behaviour (all accounts).
+    digest_user_id: int | None = None
+    notify_user_id: int | None = None
 
 
 settings = Settings()
