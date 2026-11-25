@@ -2879,7 +2879,34 @@
         generateReplies(Number(btn.dataset.gen));
       });
     });
+    $$("[data-delete-thread]", body).forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        deleteFromThread(Number(btn.dataset.deleteThread), btn);
+      });
+    });
     if (!hadContent || nearBottom) body.scrollTop = body.scrollHeight;
+  }
+
+  async function deleteFromThread(eventId, button) {
+    if (!window.confirm("删除这条消息？它会从对话、事件列表与回复生成里消失。")) {
+      return;
+    }
+    button.disabled = true;
+    try {
+      await api(
+        "/api/events/" +
+          encodeURIComponent(eventId) +
+          "?user_id=" +
+          encodeURIComponent(state.userId),
+        { method: "DELETE" }
+      );
+      showBanner("消息已删除。", "success");
+      loadThread();
+      loadConversations();
+    } catch (err) {
+      button.disabled = false;
+      showBanner("删除失败：" + err.message, "error", false);
+    }
   }
 
   function messageHtml(ev) {
@@ -2898,6 +2925,9 @@
       (ready
         ? ' · <button class="btn small" data-gen="' + ev.id + '">生成回复</button>'
         : "") +
+      ' · <button class="btn small ghost danger" data-delete-thread="' +
+      ev.id +
+      '">删除</button>' +
       "</div>" +
       '<div class="replies" data-replies-for="' + ev.id + '"></div>' +
       "</div>"
