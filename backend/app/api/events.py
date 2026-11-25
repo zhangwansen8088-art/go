@@ -404,10 +404,14 @@ def get_event(
     event = _load_live_event_for_user(session, event_id, user_id)
     analysis = _latest_analyses(session, [event.id]).get(event.id)
     count = _candidate_counts(session, [event.id]).get(event.id, 0)
+    source = session.get(DataSource, event.source_id)
     return {
         "id": event.id,
         "user_id": event.user_id,
         "source_id": event.source_id,
+        # A bare id tells nobody where the message came from.
+        "source_kind": source.kind if source is not None else None,
+        "source_label": source.label if source is not None else None,
         "external_id": event.external_id,
         "happened_at": event.happened_at,
         "sender": event.sender,

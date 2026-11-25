@@ -734,3 +734,21 @@ def test_delete_cannot_reach_another_accounts_event(client):
 
     listed = client.get(f"/api/events?user_id={owner.user_id}").json()
     assert [row["id"] for row in listed] == [event_id]
+
+
+def test_detail_names_the_source_not_just_its_id(client):
+    account = _make_user_source("srcinfo")
+    event_id = _make_event(
+        account.user_id,
+        account.source_id,
+        sender="甲",
+        content="来源信息",
+        status="ready",
+        happened_at=datetime.now(timezone.utc),
+    )
+
+    detail = client.get(f"/api/events/{event_id}?user_id={account.user_id}").json()
+
+    assert detail["source_id"] == account.source_id
+    assert detail["source_kind"] == "generic_text"
+    assert detail["source_label"] == "test"
