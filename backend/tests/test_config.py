@@ -53,3 +53,21 @@ def test_blank_strings_that_are_optional_text_stay_empty():
 
     assert s.digest_chat_id == ""
     assert s.telegram_bot_token == ""
+
+
+def test_every_optional_number_tolerates_a_blank_value():
+    """A regression net: adding an optional numeric setting without the blank
+    guard would crash any deployment that copies .env.example."""
+    from app.config import Settings
+
+    checked = 0
+    for name, field in Settings.model_fields.items():
+        annotation = str(field.annotation)
+        if "None" not in annotation:
+            continue
+        if "int" not in annotation and "float" not in annotation:
+            continue
+        s = _settings(**{name: ""})
+        assert getattr(s, name) is None, name
+        checked += 1
+    assert checked >= 8
