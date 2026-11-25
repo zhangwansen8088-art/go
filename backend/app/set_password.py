@@ -23,7 +23,7 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: python -m app.set_password <email>", file=sys.stderr)
         return 2
-    email = argv[1].strip()
+    email = argv[1].strip().lower()
 
     first = getpass.getpass("new password: ")
     if len(first) < auth.MIN_PASSWORD_LENGTH:

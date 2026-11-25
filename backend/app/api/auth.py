@@ -59,7 +59,7 @@ def login(
         )
 
     user = session.execute(
-        select(User).where(User.email == body.email.strip())
+        select(User).where(User.email == body.email.strip().lower())
     ).scalar_one_or_none()
     # One message for both cases: "no such email" and "wrong password" must not
     # be distinguishable to someone guessing.
