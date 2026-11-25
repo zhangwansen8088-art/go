@@ -12,7 +12,7 @@ public deployment therefore cannot be claimed by whoever reaches it first.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -42,8 +42,9 @@ def _set_session_cookie(response: Response, request: Request, token: str) -> Non
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    #: Caps stop a megabyte of "password" from reaching scrypt.
+    email: str = Field(max_length=320)
+    password: str = Field(max_length=200)
 
 
 @router.post("/login")
@@ -69,7 +70,12 @@ def login(
     ).scalar_one_or_none()
     # One message for both cases: "no such email" and "wrong password" must not
     # be distinguishable to someone guessing.
-    if user is None or not auth.verify_password(body.password, user.password_hash):
+    if user is None:
+        # Same work as a wrong password: existence must not leak through timing.
+        auth.verify_password(body.password, auth.timing_decoy_hash())
+        login_limits.record_failure(client)
+        raise HTTPException(status_code=401, detail="email or password is wrong")
+    if not auth.verify_password(body.password, user.password_hash):
         login_limits.record_failure(client)
         raise HTTPException(status_code=401, detail="email or password is wrong")
 
@@ -109,8 +115,8 @@ def logout_all(
 
 
 class ChangePasswordRequest(BaseModel):
-    old_password: str
-    new_password: str
+    old_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
 
 
 @router.post("/password")

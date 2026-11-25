@@ -17,7 +17,7 @@ once.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -45,9 +45,9 @@ router = APIRouter(prefix="/api", tags=["users"])
 
 
 class CreateUserRequest(BaseModel):
-    email: str
+    email: str = Field(max_length=320)
     #: Optional first password. Absent means "no password yet".
-    password: str | None = None
+    password: str | None = Field(default=None, max_length=200)
 
 
 def _existing_user_id(session: Session, email: str) -> int | None:
