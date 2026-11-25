@@ -1075,6 +1075,12 @@ body {
   word-break: break-word;
 }
 
+.msg-sender {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
 .msg-meta {
   display: flex;
   flex-wrap: wrap;

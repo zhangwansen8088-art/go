@@ -2755,8 +2755,14 @@
 
   function messageHtml(ev) {
     const ready = ev.status === "ready";
+    // In a group the speaker is not the conversation; without a label the
+    // thread reads as one anonymous voice.
+    const speaker = state.chat.isGroup
+      ? '<div class="msg-sender">' + esc(ev.sender_name || ev.sender) + "</div>"
+      : "";
     return (
       '<div class="msg-row">' +
+      speaker +
       '<div class="bubble">' + esc(ev.content) + "</div>" +
       '<div class="msg-meta">' + esc(fmtTime(ev.happened_at)) +
       ' · <span class="msg-status">' + esc(ev.status) + "</span>" +
