@@ -112,12 +112,15 @@ def _download_media(platform: str, message: meta.InboundMessage) -> bytes | None
 
 def _transcribe_media(
     platform: str, message: meta.InboundMessage
-) -> tuple[str, str] | None:
-    """``(prefix, text)`` for one media message, ``None`` when it must be skipped.
+) -> tuple[str, str, bytes, str] | None:
+    """``(prefix, text, raw_bytes, content_type)`` for one media message.
 
-    Images need an OCR sidecar, voice notes need an ASR sidecar; without the
-    configured sidecar the message is skipped rather than stored empty. Both
-    sidecars return ``None`` on failure, which lands here as "skip".
+    ``None`` when the message must be skipped: no sidecar configured, download
+    failed, or the sidecar produced nothing.
+
+    The raw bytes come back with the text so the caller can keep the original
+    in object storage. Reading it once matters: a second download is both slow
+    and a second chance for the platform to hand us something different.
     """
     from app import asr, ocr
 
@@ -126,14 +129,22 @@ def _transcribe_media(
             return None
         image = _download_media(platform, message)
         text = ocr.recognize(image) if image else None
-        return (_IMAGE_PREFIX, text) if text else None
+        if not text:
+            return None
+        return (_IMAGE_PREFIX, text, image, _content_type(message, "image/jpeg"))
     if message.kind == "audio":
         if not asr.is_enabled():
             return None
         audio = _download_media(platform, message)
         text = asr.transcribe(audio) if audio else None
-        return (_AUDIO_PREFIX, text) if text else None
+        if not text:
+            return None
+        return (_AUDIO_PREFIX, text, audio, _content_type(message, "audio/ogg"))
     return None
+
+
+def _content_type(message: meta.InboundMessage, default: str) -> str:
+    return getattr(message, "mime_type", None) or default
 
 
 @router.get("/{platform}/webhook", response_class=PlainTextResponse)
@@ -203,9 +214,11 @@ async def receive_webhook(
         # deployment misconfiguration, not a client error.
         raise HTTPException(status_code=500, detail="gateway source is not configured")
 
-    parsed: list[tuple[meta.InboundMessage, str, str]] = []
+    parsed: list[tuple[meta.InboundMessage, str, str, bytes | None, str | None]] = []
     for message in messages:
         text = message.text
+        media_bytes: bytes | None = None
+        media_type: str | None = None
         if message.kind in ("image", "audio"):
             transcribed = _transcribe_media(platform, message)
             if not transcribed:
@@ -215,7 +228,7 @@ async def receive_webhook(
                     message.kind,
                 )
                 continue
-            prefix, body = transcribed
+            prefix, body, media_bytes, media_type = transcribed
             text = prefix + body
         if not text:
             continue
@@ -235,14 +248,16 @@ async def receive_webhook(
                     ),
                     text,
                 ),
+                media_bytes,
+                media_type,
             )
         )
     existing = _existing_external_ids(
-        session, source.id, {external_id for _, _, external_id in parsed}
+        session, source.id, {external_id for _, _, external_id, _, _ in parsed}
     )
     imported = 0
     seen: set[str] = set(existing)
-    for message, text, external_id in parsed:
+    for message, text, external_id, media_bytes, media_type in parsed:
         if external_id in seen:
             continue
         seen.add(external_id)
@@ -258,6 +273,17 @@ async def receive_webhook(
             external_id=external_id,
             status="received",
         )
+        if media_bytes:
+            from app import media_store
+
+            ref = media_store.put_media(
+                source.user_id, external_id, media_bytes, media_type or ""
+            )
+            if ref is not None:
+                event.media_bucket = ref.bucket
+                event.media_key = ref.key
+                event.media_type = ref.content_type
+                event.media_size = ref.size
         session.add(event)
         session.flush()
         _queue_event_analysis(session, event)

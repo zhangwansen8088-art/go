@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     #: V1 has no auth and ids are enumerable, so this must stay empty unless
     #: a separate static dev server is needed — never for a public deployment.
     allowed_origins: str = ""
+    #: S3-compatible object storage for media originals. All four must be set
+    #: to enable; unset keeps media as OCR/ASR text only, as before.
+    media_endpoint: str | None = None
+    media_bucket: str | None = None
+    media_access_key: str | None = None
+    media_secret_key: str | None = None
+    media_region: str | None = None
     #: Signs the login cookie. Unset means login is refused rather than
     #: signed with an empty key; set a random 32+ char value in .env.
     auth_secret: str | None = None
