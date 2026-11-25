@@ -235,3 +235,18 @@ def test_webhook_media_message_stores_the_original(fake, monkeypatch):
         assert row.media_key and row.media_key.endswith(".jpg")
         assert row.media_size == len(b"jpeg-bytes")
         assert row.media_bucket == "media"
+
+
+def test_bucket_is_created_when_missing(fake, monkeypatch):
+    created = []
+
+    class _Client(_FakeClient):
+        def list_buckets(self):
+            return {"Buckets": []}
+
+        def create_bucket(self, *, Bucket):
+            created.append(Bucket)
+
+    monkeypatch.setattr(media_store, "_client", lambda: _Client())
+    assert media_store.ensure_bucket() is True
+    assert created == ["media"]

@@ -144,11 +144,30 @@ def _install_security_headers(app: FastAPI) -> None:
         return response
 
 
+def _bootstrap_media_storage() -> None:
+    """Create the media bucket once, at startup.
+
+    Best effort by design: a storage outage must not stop the API from
+    serving text messages; it only means originals are not kept until it
+    returns.
+    """
+    try:
+        from app import media_store
+
+        if media_store.is_enabled():
+            media_store.ensure_bucket()
+    except Exception:  # never block startup on object storage
+        logging.getLogger(__name__).warning(
+            "media storage bootstrap failed; continuing without originals"
+        )
+
+
 def create_app() -> FastAPI:
     _configure_logging()
     app = FastAPI(title="Super-agent API")
     _install_auth_guard(app)
     _install_security_headers(app)
+    _bootstrap_media_storage()
     origins = _allowed_origins()
     if origins:
         # Off by default: V1 has no auth and object ids are enumerable, so an

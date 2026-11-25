@@ -117,6 +117,34 @@ def put_media(
     )
 
 
+def ensure_bucket() -> bool:
+    """Create the bucket on first use; False when storage is off or it failed.
+
+    MinIO starts empty, and a missing bucket would make every put fail — the
+    media would silently never be kept. Creating it once at API startup (and
+    tolerating "already exists") removes that failure mode.
+    """
+    if not is_enabled():
+        return False
+    import logging
+
+    settings = _settings()
+    try:
+        client = _client()
+        existing = {b["Name"] for b in client.list_buckets().get("Buckets", [])}
+        if settings.media_bucket not in existing:
+            client.create_bucket(Bucket=settings.media_bucket)
+            logging.getLogger(__name__).info(
+                "created media bucket %s", settings.media_bucket
+            )
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "media bucket unavailable; originals will not be kept"
+        )
+        return False
+    return True
+
+
 def fetch_media(bucket: str, key: str) -> bytes | None:
     """Read an original back (export, manual re-processing, tests)."""
     if not is_enabled():
