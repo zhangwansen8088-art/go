@@ -47,6 +47,11 @@ class Memory(Base):
     proposal_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("memory_proposals.id"), nullable=True
     )
+    #: NULL means a global fact that applies to every conversation. A value
+    #: limits the memory to that person (see app/models/contact.py).
+    contact_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("contacts.id"), nullable=True
+    )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     source_event_ids: Mapped[list[int]] = mapped_column(
         ARRAY(BigInteger), nullable=False

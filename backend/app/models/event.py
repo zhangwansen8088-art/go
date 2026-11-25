@@ -57,6 +57,11 @@ class Event(Base):
     media_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: Resolved contact (app/contacts.py). NULL means the sender has not been
+    #: mapped to a person yet — the thread still works, it just has no profile.
+    contact_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("contacts.id"), nullable=True
+    )
     status: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("'received'")
     )
