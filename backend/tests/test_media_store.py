@@ -24,14 +24,19 @@ class _FakeClient:
             raise RuntimeError("missing")
 
     def get_object(self, *, Bucket, Key):
-        class Resp:
+        # boto3 returns a dict whose "Body" is the stream, not a Response
+        # object with .read() on it.
+        class Body:
             def __init__(self, data: bytes) -> None:
                 self.data = data
 
             def read(self) -> bytes:
                 return self.data
 
-        return Resp(self.objects[(Bucket, Key)])
+            def close(self) -> None:
+                pass
+
+        return {"Body": Body(self.objects[(Bucket, Key)])}
 
     def presigned_url(self, *, Bucket, Key, ExpiresIn):  # pragma: no cover
         return ""
@@ -250,3 +255,12 @@ def test_bucket_is_created_when_missing(fake, monkeypatch):
     monkeypatch.setattr(media_store, "_client", lambda: _Client())
     assert media_store.ensure_bucket() is True
     assert created == ["media"]
+
+
+def test_fetch_round_trips_the_bytes(fake):
+    ref = media_store.put_media(1, "rt", b"hello", "image/jpeg")
+    assert media_store.fetch_media(ref.bucket, ref.key) == b"hello"
+
+
+def test_fetch_returns_none_for_a_missing_key(fake):
+    assert media_store.fetch_media("media", "nope") is None

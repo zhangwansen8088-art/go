@@ -146,11 +146,23 @@ def ensure_bucket() -> bool:
 
 
 def fetch_media(bucket: str, key: str) -> bytes | None:
-    """Read an original back (export, manual re-processing, tests)."""
+    """Read an original back (export, manual re-processing, tests).
+
+    ``boto3``'s ``get_object`` returns a dict whose ``["Body"]`` is the
+    stream — calling ``.read()`` on the response itself is an AttributeError,
+    which the broad handler here would otherwise turn into a silent ``None``.
+    """
     if not is_enabled():
         return None
     try:
         response = _client().get_object(Bucket=bucket, Key=key)
-        return response.read()
+        body = response["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
     except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("media fetch failed for %s", key)
         return None
