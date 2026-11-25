@@ -79,6 +79,29 @@ def logout(response: Response) -> dict[str, bool]:
     return {"signed_out": True}
 
 
+@router.post("/logout-all")
+def logout_all(
+    request: Request,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> dict[str, bool]:
+    """End every other session, keeping this one.
+
+    Same mechanism as a password change: bump the generation and hand this
+    device a cookie stamped with the new one.
+    """
+    user_id = auth.require_user(request)
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="not signed in")
+    user.session_version = (user.session_version or 0) + 1
+    session.commit()
+    _set_session_cookie(
+        response, request, auth.issue_session(user.id, user.session_version)
+    )
+    return {"signed_out_others": True}
+
+
 class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str

@@ -2067,6 +2067,11 @@
       ' <span class="event-meta">ID ' +
       esc(state.userId) +
       "</span></p>" +
+      '<div class="action-bar">' +
+      '<button id="logout-others" class="btn" type="button">登出其他设备</button>' +
+      '<span id="logout-msg" class="msg"></span>' +
+      "</div>" +
+      '<p class="hint">在其他设备上登录过、现在想让它们全部下线时用这个；本机保持登录。</p>' +
       "</section>" +
       '<section class="panel">' +
       '<div class="panel-head"><h2>修改密码</h2>' +
@@ -2115,6 +2120,7 @@
       "</div></section>";
 
     $("#pwd-submit").addEventListener("click", changeOwnPassword);
+    $("#logout-others").addEventListener("click", logoutOtherDevices);
     $("#export-submit").addEventListener("click", exportMyData);
     $("#new-user-submit").addEventListener("click", createAccount);
     $("#accounts-refresh").addEventListener("click", loadAccounts);
@@ -2183,6 +2189,20 @@
       setMsg("pwd-msg", "密码已更换。", "success");
     } catch (err) {
       setMsg("pwd-msg", "修改失败：" + err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function logoutOtherDevices() {
+    if (!window.confirm("让其他设备上已登录的会话全部失效？本机不受影响。")) return;
+    const button = $("#logout-others");
+    button.disabled = true;
+    try {
+      await api("/api/auth/logout-all", { method: "POST" });
+      setMsg("logout-msg", "其他设备已全部登出。", "success");
+    } catch (err) {
+      setMsg("logout-msg", "操作失败：" + err.message, "error");
     } finally {
       button.disabled = false;
     }
