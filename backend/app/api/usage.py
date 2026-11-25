@@ -142,6 +142,25 @@ def get_usage(
         total_input += input_tokens
         total_output += output_tokens
 
+    from app.config import settings
+
+    estimated: float | None = None
+    pricing: dict[str, object] | None = None
+    if (
+        settings.model_input_price_per_m is not None
+        and settings.model_output_price_per_m is not None
+    ):
+        estimated = round(
+            total_input / 1_000_000 * settings.model_input_price_per_m
+            + total_output / 1_000_000 * settings.model_output_price_per_m,
+            6,
+        )
+        pricing = {
+            "input_per_m": settings.model_input_price_per_m,
+            "output_per_m": settings.model_output_price_per_m,
+            "currency": settings.model_price_currency,
+        }
+
     return {
         "user_id": user_id,
         "from": from_.isoformat(),
@@ -149,6 +168,10 @@ def get_usage(
         "total_calls": total_calls,
         "total_input_tokens": total_input,
         "total_output_tokens": total_output,
+        # An estimate, not a bill: prices are whatever the operator configured
+        # (per 1M tokens) and none of the provider's other charges are known.
+        "estimated_cost": estimated,
+        "pricing": pricing,
         # Process-local accounting health: non-zero means the totals above are
         # known to be incomplete (failure to insert, or a call with no owner).
         **usage.recording_stats(),

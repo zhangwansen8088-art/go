@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     model_base_url: str | None = None
     model_name: str | None = None
     model_api_key: str | None = None
+    #: Optional token prices (per 1M tokens, in ``model_price_currency``) used
+    #: only to show an estimated spend in the console. Unset means no estimate.
+    model_input_price_per_m: float | None = None
+    model_output_price_per_m: float | None = None
+    model_price_currency: str = "USD"
     #: Optional OpenAI-compatible embedding endpoint for memory retrieval.
     #: Both base URL and model must be set to enable it; empty means the
     #: lexical fallback is used (see :mod:`app.embeddings`).
