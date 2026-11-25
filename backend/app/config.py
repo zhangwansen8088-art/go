@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     digest_enabled: bool = False
     #: Local hour (0-23) after which the day's digest may be sent.
     digest_hour: int = 21
+    #: Nightly memory tidy-up: reads the day's conversations per contact and
+    #: files review candidates. Off by default; no chat id needed, nothing is
+    #: ever remembered without review.
+    tidy_enabled: bool = False
+    #: Local hour (0-23) after which the day's tidy may run. Later than the
+    #: digest on purpose: the digest should summarise a finished day.
+    tidy_hour: int = 23
+    #: Which account to tidy. Unset means every account (single-user default).
+    tidy_user_id: int | None = None
     #: IANA timezone the hour and "today" are computed in.
     digest_timezone: str = "Asia/Shanghai"
     #: Telegram chat that receives the digest (the bot token is the gateway's).
@@ -113,6 +122,7 @@ class Settings(BaseSettings):
         "telegram_user_id",
         "telegram_source_id",
         "digest_user_id",
+        "tidy_user_id",
         "notify_user_id",
         "model_input_price_per_m",
         "model_output_price_per_m",

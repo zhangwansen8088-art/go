@@ -1789,6 +1789,16 @@
       .map(function (p) {
         return (
           '<article class="version">' +
+          (p.contact_name
+            ? '<div class="version-meta"><span>联系人：' +
+              esc(p.contact_name) +
+              "</span></div>"
+            : "") +
+          (p.conflict_memory_id
+            ? '<div class="version-meta"><span class="warn">⚠ 与现有记忆 #' +
+              esc(p.conflict_memory_id) +
+              " 可能冲突，批准前请先核对</span></div>"
+            : "") +
           '<div class="memory-text">' +
           esc(p.content) +
           "</div>" +
