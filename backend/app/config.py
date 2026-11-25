@@ -78,6 +78,15 @@ class Settings(BaseSettings):
     digest_timezone: str = "Asia/Shanghai"
     #: Telegram chat that receives the digest (the bot token is the gateway's).
     digest_chat_id: str | None = None
+    #: Instant notice for each inbound gateway message. Off by default; needs
+    #: notify_enabled and notify_chat_id. Quiet hours are a local-time window
+    #: [start, end) that may wrap past midnight (23 → 8); start == end means
+    #: no quiet hours at all.
+    notify_enabled: bool = False
+    notify_chat_id: str | None = None
+    notify_timezone: str = "Asia/Shanghai"
+    notify_quiet_start: int = 23
+    notify_quiet_end: int = 8
 
 
 settings = Settings()

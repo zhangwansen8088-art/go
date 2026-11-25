@@ -460,3 +460,30 @@ def test_send_returns_502_when_the_platform_refuses(client, monkeypatch):
         "/api/gateways/whatsapp/send", json={"to": "8521", "text": "在的"}
     )
     assert response.status_code == 502
+
+
+def test_an_inbound_message_queues_one_notice_when_enabled(client, monkeypatch):
+    _seed(client, monkeypatch)
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "notify_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "notify_chat_id", "999", raising=False)
+
+    body = _whatsapp_body()
+    response = client.post(
+        "/api/gateways/whatsapp/webhook",
+        content=body,
+        headers={"X-Hub-Signature-256": _sign(body)},
+    )
+    assert response.json()["imported"] == 1
+
+    from app.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        count = session.execute(
+            select(func.count())
+            .select_from(Task)
+            .where(Task.task_type == "inbound_notice")
+        ).scalar_one()
+    assert count == 1
