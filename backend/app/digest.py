@@ -17,7 +17,7 @@ import graph, and settings must not be built before the test suite has set
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -36,8 +36,10 @@ def _settings():
 def _zone() -> ZoneInfo:
     try:
         return ZoneInfo(_settings().digest_timezone)
-    except Exception:
+    except (ZoneInfoNotFoundError, ValueError):
         # A typo in the setting must not stop the relay; UTC is a safe guess.
+        # Narrow on purpose: a NameError or similar bug must surface, not
+        # silently become "the digest runs in UTC".
         return ZoneInfo("UTC")
 
 
