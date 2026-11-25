@@ -22,6 +22,7 @@
 | relay | outbox + 租约回收 | 256m |
 | ocr | Tesseract + 中文模型，`http://ocr:8790` | 384m |
 | asr | faster-whisper small int8，`http://asr:8791` | 1400m |
+| minio | S3 兼容对象存储，媒体原件；控制台绑 127.0.0.1:9001 | 384m |
 
 ocr/asr 是**媒体边车**：不发布端口，只被 api 通过服务名访问。镜像里自带
 引擎与模型（ASR 在构建时下载权重），宿主机不需要装任何包；删掉这两个服务即可
@@ -100,6 +101,9 @@ curl https://max-kefu.com/                           # 200（客服回归）
   `Retry-After`）。API 重启会清零；多副本部署时各副本各算各的
 - 客户端 IP 取 nginx 设置的 `X-Real-IP`；不读 `X-Forwarded-For` 的首项，
   那是客户端自己填的
+- 媒体原件（可选）：`.env` 设 `MEDIA_ACCESS_KEY`、`MEDIA_SECRET_KEY`（需 ≥8 位），
+  可选 `MEDIA_BUCKET`（默认 super-agent-media）。api 启动时自动建桶；不设则图片/语音
+  只保留 OCR/ASR 文本，原件读完即弃。数据卷 `super-agent_mediadata`，**备份需一并覆盖**
 - 控制台「账号」页可把自己的数据导出为一个 JSON（`GET /api/export`，
   只含本账号的数据）
 - 「账号」页可删除自己的账号（`DELETE /api/users/me`，要输当前密码）：
