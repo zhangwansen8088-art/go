@@ -1624,6 +1624,27 @@
           "<span>来源事件 " + esc((p.source_event_ids || []).length) + " 条</span>" +
           "<span>" + esc(fmtTime(p.created_at)) + "</span>" +
           "</div>" +
+          ((p.source_event_ids || []).length
+            ? '<div class="version-actions">' +
+              '<button class="btn small" type="button" data-evidence-toggle="p' +
+              esc(p.id) +
+              '">查看证据</button></div>' +
+              '<div class="claim-group" data-evidence-list="p' +
+              esc(p.id) +
+              '" hidden><h4>证据消息</h4><ul>' +
+              p.source_event_ids
+                .map(function (eventId) {
+                  return (
+                    '<li><button class="btn small ghost" type="button" data-open-event="' +
+                    eventId +
+                    '">事件 #' +
+                    eventId +
+                    "</button></li>"
+                  );
+                })
+                .join("") +
+              "</ul></div>"
+            : "") +
           '<div class="action-bar">' +
           '<button class="btn primary" type="button" data-review="approved" data-id="' +
           esc(p.id) +
@@ -1640,6 +1661,19 @@
     list.querySelectorAll("button[data-review]").forEach(function (button) {
       button.addEventListener("click", function () {
         reviewProposal(Number(button.dataset.id), button.dataset.review);
+      });
+    });
+    list.querySelectorAll("[data-evidence-toggle]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        const panel = list.querySelector(
+          '[data-evidence-list="' + button.dataset.evidenceToggle + '"]'
+        );
+        if (panel) panel.hidden = !panel.hidden;
+      });
+    });
+    list.querySelectorAll("[data-open-event]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        openEventFromAnywhere(Number(button.dataset.openEvent));
       });
     });
   }
