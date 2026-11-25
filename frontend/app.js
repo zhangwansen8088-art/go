@@ -1502,6 +1502,13 @@
       '<button id="refresh-approved" class="btn small" type="button">刷新</button></div>' +
       '<p class="hint">这些是系统目前真正记得的内容，会参与之后的回复生成。批准=进入这里，不再需要其它步骤。</p>' +
       '<div id="approved-list" class="version-list"><div class="empty">加载中…</div></div>' +
+      "</section>" +
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>已归档的记忆</h2>' +
+      '<span class="sub" id="archived-count"></span>' +
+      '<button id="refresh-archived" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">删除只是归档：这里的记忆不参与回复，但可以随时恢复。</p>' +
+      '<div id="archived-list" class="version-list"><div class="empty">加载中…</div></div>' +
       "</section>";
 
     $("#refresh-memories").addEventListener("click", function () {
@@ -1510,8 +1517,12 @@
     $("#refresh-approved").addEventListener("click", function () {
       loadApprovedMemories();
     });
+    $("#refresh-archived").addEventListener("click", function () {
+      loadArchivedMemories();
+    });
     loadMemories();
     loadApprovedMemories();
+    loadArchivedMemories();
   }
 
   async function loadApprovedMemories() {
@@ -1604,6 +1615,66 @@
     });
   }
 
+  async function loadArchivedMemories() {
+    if (!requireUserId()) return;
+    const list = $("#archived-list");
+    const count = $("#archived-count");
+    if (!list) return;
+    let memories;
+    try {
+      memories = await api(
+        "/api/memories/archived?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      list.innerHTML =
+        '<div class="empty">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (count) count.textContent = memories.length ? memories.length + " 条" : "";
+    if (!memories.length) {
+      list.innerHTML = '<div class="empty">没有归档的记忆。</div>';
+      return;
+    }
+    list.innerHTML = memories
+      .map(function (memory) {
+        return (
+          '<div class="version"><div class="memory-text">' +
+          esc(memory.content) + "</div>" +
+          '<div class="version-meta"><span>归档于 ' +
+          esc(fmtTime(memory.archived_at)) + "</span></div>" +
+          '<div class="version-actions">' +
+          '<button class="btn small ok" type="button" data-restore-memory="' +
+          memory.id +
+          '">恢复</button></div></div>'
+        );
+      })
+      .join("");
+    list.querySelectorAll("[data-restore-memory]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        restoreMemory(Number(button.dataset.restoreMemory), button);
+      });
+    });
+  }
+
+  async function restoreMemory(memoryId, button) {
+    if (!requireUserId()) return;
+    button.disabled = true;
+    try {
+      await api("/api/memories/" + memoryId + "/restore?user_id=" +
+        encodeURIComponent(state.userId), {
+        method: "POST",
+        json: { user_id: Number(state.userId) },
+      });
+      state.memoryIndex = null;
+      showBanner("记忆已恢复，重新参与回复。", "success");
+      loadApprovedMemories();
+      loadArchivedMemories();
+    } catch (err) {
+      button.disabled = false;
+      showBanner("恢复失败：" + err.message, "error", false);
+    }
+  }
+
   async function editMemory(memoryId, button) {
     if (!requireUserId()) return;
     const card = button.closest(".version");
@@ -1647,6 +1718,7 @@
       state.memoryIndex = null;
       showBanner("记忆已删除，不再参与回复。", "success");
       loadApprovedMemories();
+      loadArchivedMemories();
     } catch (err) {
       showBanner("删除失败：" + err.message, "error", false);
     }

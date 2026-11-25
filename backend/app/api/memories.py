@@ -207,6 +207,57 @@ def archive_memory(
     return {"archived": True, "id": memory_id}
 
 
+@router.get("/archived")
+def list_archived_memories(
+    user_id: int,
+    limit: int = Query(200, ge=1, le=1000),
+    session: Session = Depends(get_session),
+) -> list[dict[str, object]]:
+    """Memories the user put away, newest first — restorable, not gone."""
+    rows = session.execute(
+        select(Memory)
+        .where(Memory.user_id == user_id, Memory.archived_at.is_not(None))
+        .order_by(Memory.archived_at.desc(), Memory.id.desc())
+        .limit(limit)
+    ).scalars().all()
+    return [
+        {
+            "id": memory.id,
+            "content": memory.content,
+            "source_event_ids": memory.source_event_ids,
+            "approved_at": memory.approved_at,
+            "archived_at": memory.archived_at,
+        }
+        for memory in rows
+    ]
+
+
+class RestoreRequest(BaseModel):
+    #: Required caller identity; it must own the memory.
+    user_id: int
+
+
+@router.post("/{memory_id}/restore")
+def restore_memory(
+    memory_id: int,
+    body: RestoreRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Un-archive a memory: it counts for replies again."""
+    auth.ensure_self(body.user_id, request)
+    memory = session.get(Memory, memory_id)
+    if (
+        memory is None
+        or memory.user_id != body.user_id
+        or memory.archived_at is None
+    ):
+        raise HTTPException(status_code=404, detail="archived memory not found")
+    memory.archived_at = None
+    session.commit()
+    return {"restored": True, "id": memory_id}
+
+
 @router.get("/proposals")
 def list_pending_proposals(
     user_id: int,
