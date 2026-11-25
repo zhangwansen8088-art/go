@@ -251,6 +251,38 @@ def send_messenger(to: str, text: str) -> dict:
     )
 
 
+#: Anything larger is skipped rather than buffered: a crafted CDN response
+#: must not be able to exhaust the worker's memory.
+MAX_MEDIA_BYTES = 25 * 1024 * 1024
+
+
+def _download(url: str, headers: dict[str, str] | None = None) -> bytes | None:
+    """Stream ``url`` into bytes, refusing anything above MAX_MEDIA_BYTES."""
+    try:
+        with httpx.stream(
+            "GET", url, headers=headers or {}, timeout=30.0
+        ) as response:
+            if response.status_code >= 400:
+                logger.warning(
+                    "media download returned %s", response.status_code
+                )
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > MAX_MEDIA_BYTES:
+                    logger.warning(
+                        "media exceeds %d bytes; skipped", MAX_MEDIA_BYTES
+                    )
+                    return None
+                chunks.append(chunk)
+    except httpx.HTTPError:
+        logger.warning("media download failed")
+        return None
+    return b"".join(chunks)
+
+
 def fetch_whatsapp_media(media_id: str) -> bytes | None:
     """Download a WhatsApp media object (two hops: metadata, then the file)."""
     token = _settings().whatsapp_access_token or ""
@@ -267,27 +299,15 @@ def fetch_whatsapp_media(media_id: str) -> bytes | None:
         url = meta_response.json().get("url")
         if not url:
             return None
-        blob = httpx.get(url, headers=headers, timeout=30.0)
     except (httpx.HTTPError, ValueError):
-        logger.warning("media download failed for %s", media_id)
+        logger.warning("media lookup failed for %s", media_id)
         return None
-    if blob.status_code >= 400:
-        logger.warning("media fetch %s returned %s", media_id, blob.status_code)
-        return None
-    return blob.content
+    return _download(url, headers=headers)
 
 
 def fetch_media_url(url: str) -> bytes | None:
     """Download an attachment URL (Messenger hands out CDN links directly)."""
-    try:
-        response = httpx.get(url, timeout=30.0)
-    except httpx.HTTPError:
-        logger.warning("attachment download failed")
-        return None
-    if response.status_code >= 400:
-        logger.warning("attachment download returned %s", response.status_code)
-        return None
-    return response.content
+    return _download(url)
 
 
 def parse_payload(platform: str, raw_body: bytes) -> list[InboundMessage]:
