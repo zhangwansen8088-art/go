@@ -74,6 +74,16 @@ curl https://max-kefu.com/                           # 200（客服回归）
 
 **安装注意**：`rsync` 覆盖脚本后会丢执行位，装完必须 `chmod +x`，否则 cron 报 Permission denied。
 
+## 恢复演练
+
+`/home/ubuntu/super-agent-restore-drill.sh` 每月 1 日跑一次（cron `17 4 1 * *`）：
+取最新 dump → 在同一个 postgres 容器里建临时库 `drill_<时间戳>` → 还原 →
+校验 `users` 行数 ≥1 且 `alembic_version` 存在 → 删除临时库。
+
+生产库只读不碰；通过或失败都会发 Telegram，日志
+`/home/ubuntu/super-agent-restore-drill.log`。手工跑一次：`/home/ubuntu/super-agent-restore-drill.sh`。
+与备份脚本一样，rsync 后要 `chmod +x`。
+
 ## 注意
 
 - Docker 原先 `disabled`，本次已 `enable --now`（开机自启）
