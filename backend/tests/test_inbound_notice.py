@@ -88,8 +88,8 @@ def test_quiet_hours_suppress_the_notice(notify_on, monkeypatch):
     from app.super_agent.workflows import inbound_notice
 
     # 0-24 means "quiet all day", which makes the check deterministic.
-    notify_on.notify_quiet_start = 0
-    notify_on.notify_quiet_end = 24
+    monkeypatch.setattr(notify_on, "notify_quiet_start", 0)
+    monkeypatch.setattr(notify_on, "notify_quiet_end", 24)
     sent: list[tuple[str, str]] = []
     monkeypatch.setattr(
         inbound_notice, "_send", lambda chat_id, text: sent.append((chat_id, text))
@@ -147,7 +147,7 @@ def test_queueing_is_idempotent_and_off_when_disabled(notify_on, monkeypatch):
         ).scalar_one()
     assert count == 1
 
-    notify_on.notify_enabled = False
+    monkeypatch.setattr(notify_on, "notify_enabled", False)
     event2_id, _ = _event()
     with SessionLocal() as session:
         event = session.get(Event, event2_id)
@@ -169,7 +169,7 @@ def test_notice_skips_a_non_configured_account(notify_on, monkeypatch):
         inbound_notice, "_send", lambda chat_id, text: sent.append((chat_id, text))
     )
     event_id, other_user = _event()
-    notify_on.notify_user_id = other_user + 1000  # someone else entirely
+    monkeypatch.setattr(notify_on, "notify_user_id", other_user + 1000)
 
     from app.db import SessionLocal
 
@@ -178,3 +178,32 @@ def test_notice_skips_a_non_configured_account(notify_on, monkeypatch):
 
     assert result.sent is False
     assert sent == []
+
+
+def test_notice_prefers_the_sender_name_over_the_id(notify_on, monkeypatch):
+    from app.super_agent.workflows import inbound_notice
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        inbound_notice, "_send", lambda chat_id, text: sent.append((chat_id, text))
+    )
+    event_id, _ = _event()
+    from app.db import SessionLocal
+    from app.models.event import Event
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        event = session.get(Event, event_id)
+        event.sender_name = "张三"
+        session.commit()
+        task = Task(
+            task_type="inbound_notice",
+            idempotency_key="k-name",
+            payload={"event_id": event_id, "platform": "whatsapp"},
+        )
+        session.add(task)
+        session.flush()
+        result = inbound_notice.run(session, task)
+
+    assert result.sent is True
+    assert "张三" in sent[0][1]

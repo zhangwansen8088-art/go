@@ -51,6 +51,7 @@ def _make_event(
     status: str,
     happened_at: datetime,
     deleted: bool = False,
+    sender_name: str | None = None,
 ) -> int:
     from app.db import SessionLocal
     from app.models.event import Event
@@ -62,6 +63,7 @@ def _make_event(
             external_id=f"ext-{uuid4().hex}",
             happened_at=happened_at,
             sender=sender,
+            sender_name=sender_name,
             content=content,
             status=status,
             deleted_at=(
@@ -659,3 +661,22 @@ def test_events_can_be_filtered_by_chat(client):
         "/api/events", params={"user_id": ids.user_id, "sender": "42"}
     ).json()
     assert [row["content"] for row in private] == ["私聊的"]
+
+
+def test_list_returns_the_sender_name_when_known(client):
+    account = _make_user_source("named")
+    now = datetime.now(timezone.utc)
+    _make_event(
+        account.user_id,
+        account.source_id,
+        sender="15551234567",
+        sender_name="张三",
+        content="名字应该出现",
+        status="ready",
+        happened_at=now,
+    )
+
+    rows = client.get(f"/api/events?user_id={account.user_id}").json()
+
+    assert rows[0]["sender"] == "15551234567"
+    assert rows[0]["sender_name"] == "张三"

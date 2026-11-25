@@ -149,13 +149,13 @@ def test_digest_sends_nothing_on_an_empty_day(database_url, settings_on, monkeyp
     assert sent == []
 
 
-def test_only_the_configured_account_gets_a_digest(database_url, settings_on):
+def test_only_the_configured_account_gets_a_digest(database_url, settings_on, monkeypatch):
     from app.db import SessionLocal
     from app.digest import enqueue_due
 
     main = _user()
     other = _user()
-    settings_on.digest_user_id = main
+    monkeypatch.setattr(settings_on, 'digest_user_id', main)
     day = datetime(2026, 11, 26, 21, 30, tzinfo=TZ)
 
     from sqlalchemy import select
