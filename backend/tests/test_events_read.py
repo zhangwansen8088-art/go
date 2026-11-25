@@ -752,3 +752,20 @@ def test_detail_names_the_source_not_just_its_id(client):
     assert detail["source_id"] == account.source_id
     assert detail["source_kind"] == "generic_text"
     assert detail["source_label"] == "test"
+
+
+def test_list_rows_name_the_source(client):
+    account = _make_user_source("srclist")
+    _make_event(
+        account.user_id,
+        account.source_id,
+        sender="甲",
+        content="带来源",
+        status="ready",
+        happened_at=datetime.now(timezone.utc),
+    )
+
+    rows = client.get(f"/api/events?user_id={account.user_id}").json()
+
+    assert rows[0]["source_kind"] == "generic_text"
+    assert rows[0]["source_label"] == "test"
