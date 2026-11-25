@@ -546,12 +546,21 @@
 
     const failing =
       (data.recording_failures || 0) + (data.uncounted_calls || 0) > 0;
+    const costHtml =
+      data.estimated_cost === null || data.estimated_cost === undefined
+        ? ""
+        : "<span>估算 <strong>" +
+          Number(data.estimated_cost).toFixed(4) +
+          " " +
+          esc((data.pricing && data.pricing.currency) || "") +
+          "</strong></span>";
 
     body.innerHTML =
       '<div class="usage-row">' +
       "<span><strong>" + _fmtTokens(data.total_calls) + "</strong> 次调用</span>" +
       "<span>输入 <strong>" + _fmtTokens(data.total_input_tokens) + "</strong> tokens</span>" +
       "<span>输出 <strong>" + _fmtTokens(data.total_output_tokens) + "</strong> tokens</span>" +
+      costHtml +
       "</div>" +
       (failing
         ? '<p class="usage-warn">有 ' +
