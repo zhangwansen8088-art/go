@@ -71,3 +71,22 @@ def test_every_optional_number_tolerates_a_blank_value():
         assert getattr(s, name) is None, name
         checked += 1
     assert checked >= 8
+
+
+def test_every_setting_is_documented_in_env_example(database_url):
+    """A setting the operator cannot discover is a setting they cannot set.
+
+    The check is deliberately name-based: whatever a field is called, the
+    example must carry a line for it (CHANGE_ME or empty is fine).
+    """
+    import pathlib
+    import re
+
+    from app.config import Settings
+
+    example = pathlib.Path(__file__).resolve().parents[2] / ".env.example"
+    documented = set(re.findall(r"^([A-Z0-9_]+)=", example.read_text(), re.M))
+    missing = sorted(
+        name for name in Settings.model_fields if name.upper() not in documented
+    )
+    assert missing == []
