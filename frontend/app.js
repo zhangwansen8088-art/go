@@ -54,6 +54,8 @@
     expandedVersions: new Set(),
     versionDetailHtml: new Map(),
     usageMonth: null, // { year, month } — UTC month shown in the usage panel
+    eventsQuery: "",
+    eventsDays: 0,
     chat: { key: null, display: null, isGroup: false, platform: null },
   };
 
@@ -330,6 +332,21 @@
       '<section class="panel">' +
       '<div class="panel-head"><h2>事件</h2><span class="sub" id="events-poll"></span>' +
       '<button id="refresh-events" class="btn small" type="button">刷新</button></div>' +
+      '<div class="row" style="margin-bottom:10px">' +
+      '<div class="field"><label for="events-q">搜索</label>' +
+      '<input id="events-q" type="text" placeholder="按内容或发送人" value="' +
+      esc(state.eventsQuery) +
+      '" /></div>' +
+      '<div class="field"><label for="events-days">时间</label>' +
+      '<select id="events-days">' +
+      '<option value="0">全部</option>' +
+      '<option value="1">今天</option>' +
+      '<option value="7">近 7 天</option>' +
+      '<option value="30">近 30 天</option>' +
+      "</select></div>" +
+      '<button id="events-search" class="btn" type="button">搜索</button>' +
+      '<button id="events-clear" class="btn ghost" type="button">清除</button>' +
+      "</div>" +
       '<div id="events-msg" class="msg"></div>' +
       '<div id="event-list" class="event-list"><div class="empty">加载中…</div></div>' +
       "</section>";
@@ -347,11 +364,30 @@
     $("#refresh-events").addEventListener("click", function () {
       loadEvents();
     });
+    const daysSelect = $("#events-days");
+    if (daysSelect) daysSelect.value = String(state.eventsDays);
+    $("#events-search").addEventListener("click", function () {
+      applyEventFilters();
+    });
+    $("#events-q").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") applyEventFilters();
+    });
+    $("#events-clear").addEventListener("click", function () {
+      $("#events-q").value = "";
+      if (daysSelect) daysSelect.value = "0";
+      applyEventFilters();
+    });
     $("#import-file").addEventListener("change", function () {
       setMsg("import-msg", "", "info");
     });
     loadEvents();
     loadUsage();
+  }
+
+  function applyEventFilters() {
+    state.eventsQuery = ($("#events-q").value || "").trim();
+    state.eventsDays = Number(($("#events-days").value || "0"));
+    loadEvents();
   }
 
   /* ---------- usage ---------- */
@@ -649,9 +685,12 @@
       state.pollStarted.events = Date.now();
     }
     try {
-      const events = await api(
-        "/api/events?user_id=" + encodeURIComponent(state.userId)
-      );
+      let path = "/api/events?user_id=" + encodeURIComponent(state.userId);
+      if (state.eventsQuery) {
+        path += "&q=" + encodeURIComponent(state.eventsQuery);
+      }
+      if (state.eventsDays) path += "&days=" + state.eventsDays;
+      const events = await api(path);
       if (!$("#event-list")) return; // navigated away mid-request
       renderEvents(events);
       const active = events.some((e) => ACTIVE_EVENT_STATUSES.has(e.status));
