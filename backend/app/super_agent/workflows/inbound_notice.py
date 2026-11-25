@@ -95,7 +95,7 @@ def run(session: Session, task: Task) -> NoticeResult:
     content = event.content.replace("\n", " ").strip()
     if len(content) > MAX_CHARS:
         content = content[:MAX_CHARS] + "…"
-    who = event.chat_title or event.sender
+    who = event.chat_title or event.sender_name or event.sender
     text = f"📩 新消息（{platform_label(platform)}）\n来自：{who}\n{content}"
     _send(settings.notify_chat_id, text)
     return NoticeResult(

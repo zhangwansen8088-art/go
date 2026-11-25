@@ -839,7 +839,7 @@
         "</span>" +
         '<div class="event-main">' +
         '<div class="event-sender">' +
-        esc(event.sender) +
+        esc(event.sender_name || event.sender) +
         ' <span class="event-meta">#' +
         esc(event.id) +
         "</span></div>" +
@@ -969,14 +969,19 @@
       label: event.status,
       cls: "pending",
     };
-    $("#detail-title").textContent = "事件 #" + event.id + " · " + event.sender;
+    $("#detail-title").textContent =
+      "事件 #" + event.id + " · " + (event.sender_name || event.sender);
     $("#detail-status").innerHTML =
       '<span class="badge ' + esc(status.cls) + '">' + esc(status.label) + "</span>";
 
     $("#detail-message").innerHTML =
       '<dl class="kv">' +
       "<dt>发送者</dt><dd>" +
-      esc(event.sender) +
+      esc(
+        event.sender_name
+          ? event.sender_name + "（" + event.sender + "）"
+          : event.sender
+      ) +
       "</dd>" +
       "<dt>发生时间</dt><dd>" +
       esc(fmtTime(event.happened_at)) +

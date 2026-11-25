@@ -42,6 +42,9 @@ class Event(Base):
         TIMESTAMP(timezone=True), nullable=False
     )
     sender: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Display name the platform reported (Telegram first/last name, a Meta
+    #: contact name). ``sender`` stays the identity; this is for humans.
+    sender_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: The conversation this message belongs to when it is not the sender's
     #: private chat (a Telegram group, say). NULL means "sender is the chat".
     chat_id: Mapped[str | None] = mapped_column(Text, nullable=True)

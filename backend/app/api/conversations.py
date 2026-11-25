@@ -41,6 +41,7 @@ def list_conversations(
         select(
             conversation.label("key"),
             func.max(Event.chat_title).label("title"),
+            func.max(Event.sender_name).label("sender_name"),
             DataSource.kind.label("platform"),
             func.count().label("count"),
             func.max(Event.happened_at).label("last_at"),
@@ -75,7 +76,12 @@ def list_conversations(
         result.append(
             {
                 "key": row.key,
-                "display": (row.title or row.key) if is_group else row.key,
+                "sender_name": row.sender_name,
+                "display": (
+                    (row.title or row.key)
+                    if is_group
+                    else (row.sender_name or row.key)
+                ),
                 "platform": row.platform,
                 "count": int(row.count),
                 "last_at": row.last_at,

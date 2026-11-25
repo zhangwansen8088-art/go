@@ -349,6 +349,7 @@ def list_events(
                 "source_id": event.source_id,
                 "happened_at": event.happened_at,
                 "sender": event.sender,
+                "sender_name": event.sender_name,
                 "chat_id": event.chat_id,
                 "chat_title": event.chat_title,
                 "content_preview": preview,

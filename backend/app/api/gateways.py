@@ -250,6 +250,7 @@ async def receive_webhook(
             user_id=source.user_id,
             source_id=source.id,
             sender=message.sender_id,
+            sender_name=message.sender_name,
             chat_id=message.chat_id,
             chat_title=message.chat_title,
             content=text,
