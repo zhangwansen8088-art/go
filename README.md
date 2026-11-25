@@ -5,6 +5,33 @@ candidates are generated for human confirmation, memories are proposed for
 human review, and a persona is distilled with the `mem-persona` algorithm
 layer. See `docs/V1-设计.md` and `docs/plans/`.
 
+## 现在有什么（2026-11-25）
+
+功能都在控制台（`https://zhangwansen.vip`）里；服务器运维细节见
+`deploy/README.md`。
+
+| 能力 | 在哪 | 说明 |
+|---|---|---|
+| 导入聊天记录 | 事件页「导入聊天记录」 | 单文件 ≤ 5 MB，按来源去重，导入即排队分析 |
+| 网关接入 | 同上的数据源列表 | Telegram / WhatsApp Cloud API / Messenger，收发双向；媒体自动 OCR / 语音转写 |
+| 消息分析 | 事件页 | 每条消息出摘要与意图；失败可「重新分析」 |
+| 回复候选 | 事件详情 | 生成、修改、确认、拒绝；可一键发回原平台（网关来源） |
+| 对话视图 | 「对话」 | 按人或群分组；可自己写一条发过去（Enter 发送） |
+| 搜索与筛选 | 事件页 | 按内容/发送人搜索，可按时间范围；`%`、`_` 按字面处理 |
+| 删除消息 | 事件详情右上角 | 软删除：列表/对话/回复生成里消失，库里留审计 |
+| 记忆 | 「记忆」 | 提案审核 → 批准进入长期记忆；已批准可编辑（重算向量）、可删除（归档） |
+| 人格版本 | 「人格版本」 | 多维度蒸馏、证据与冲突、一键生效 |
+| 用量与估算 | 事件页顶部 | 按月浏览调用/token；配置单价后显示估算费用 |
+| 账号 | 「账号」 | 登录、改密（其他设备掉线）、登出其他设备、建账号、导出本人数据 JSON、删除账号 |
+| 系统状态 | 「账号」页顶部 | 网关配置、摘要/提醒开关、24h 失败任务与最近错误 |
+| 每日摘要 | Telegram | 21:00（可配）汇总当天消息与记忆队列；无消息不发 |
+| 新消息提醒 | Telegram | 每条网关消息即时提醒，23–8 免打扰（可配） |
+
+安全：登录 Cookie 签名 + 会话代次（改密即踢旧会话）、登录限速、安全响应头、
+网关签名校验；数据按 `user_id` 隔离，跨账号一律 404。
+
+运维：每小时 pg_dump + 异地同步、5 分钟巡检告警、每月自动恢复演练。
+
 - `backend/` — FastAPI app, SQLAlchemy models, Alembic migrations, the
   orchestrator, and the three process entrypoints.
 - `frontend/` — static page served same-origin by the API at `/`.
