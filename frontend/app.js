@@ -56,6 +56,7 @@
     usageMonth: null, // { year, month } — UTC month shown in the usage panel
     eventsQuery: "",
     eventsDays: 0,
+    eventsStatus: "",
     chat: { key: null, display: null, isGroup: false, platform: null },
     conversations: [],
     chatFilter: "",
@@ -348,6 +349,14 @@
       '<option value="7">近 7 天</option>' +
       '<option value="30">近 30 天</option>' +
       "</select></div>" +
+      '<div class="field"><label for="events-status">状态</label>' +
+      '<select id="events-status">' +
+      '<option value="">全部</option>' +
+      '<option value="received">待分析</option>' +
+      '<option value="analyzing">分析中</option>' +
+      '<option value="ready">已分析</option>' +
+      '<option value="analysis_failed">分析失败</option>' +
+      "</select></div>" +
       '<button id="events-search" class="btn" type="button">搜索</button>' +
       '<button id="events-clear" class="btn ghost" type="button">清除</button>' +
       "</div>" +
@@ -370,6 +379,8 @@
     });
     const daysSelect = $("#events-days");
     if (daysSelect) daysSelect.value = String(state.eventsDays);
+    const statusSelect = $("#events-status");
+    if (statusSelect) statusSelect.value = state.eventsStatus;
     $("#events-search").addEventListener("click", function () {
       applyEventFilters();
     });
@@ -379,6 +390,7 @@
     $("#events-clear").addEventListener("click", function () {
       $("#events-q").value = "";
       if (daysSelect) daysSelect.value = "0";
+      if (statusSelect) statusSelect.value = "";
       applyEventFilters();
     });
     $("#import-file").addEventListener("change", function () {
@@ -392,6 +404,7 @@
   function applyEventFilters() {
     state.eventsQuery = ($("#events-q").value || "").trim();
     state.eventsDays = Number(($("#events-days").value || "0"));
+    state.eventsStatus = $("#events-status").value || "";
     loadEvents();
   }
 
@@ -782,6 +795,9 @@
         path += "&q=" + encodeURIComponent(state.eventsQuery);
       }
       if (state.eventsDays) path += "&days=" + state.eventsDays;
+      if (state.eventsStatus) {
+        path += "&status=" + encodeURIComponent(state.eventsStatus);
+      }
       const events = await api(path);
       if (!$("#event-list")) return; // navigated away mid-request
       renderEvents(events);
