@@ -18,8 +18,11 @@ def notify_on(monkeypatch):
     monkeypatch.setattr(settings, "notify_enabled", True, raising=False)
     monkeypatch.setattr(settings, "notify_chat_id", "999", raising=False)
     monkeypatch.setattr(settings, "notify_timezone", "Asia/Shanghai", raising=False)
-    monkeypatch.setattr(settings, "notify_quiet_start", 23, raising=False)
-    monkeypatch.setattr(settings, "notify_quiet_end", 8, raising=False)
+    # Quiet hours off by default here: these tests are about what the notice
+    # says, and a wall-clock-dependent window would make them pass or fail by
+    # the hour the suite happens to run. The quiet path is its own test below.
+    monkeypatch.setattr(settings, "notify_quiet_start", 0, raising=False)
+    monkeypatch.setattr(settings, "notify_quiet_end", 0, raising=False)
     return settings
 
 
