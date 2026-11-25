@@ -1326,10 +1326,75 @@
           esc(memory.content) + "</div>" +
           '<div class="version-meta"><span>批准于 ' +
           esc(fmtTime(memory.approved_at)) + "</span>" +
-          '<span>证据 ' + (memory.source_event_ids || []).length + " 条</span></div></div>"
+          '<span>证据 ' + (memory.source_event_ids || []).length + " 条</span></div>" +
+          '<div class="version-actions">' +
+          '<button class="btn small" type="button" data-edit-memory="' +
+          memory.id +
+          '">编辑</button>' +
+          '<button class="btn small danger" type="button" data-delete-memory="' +
+          memory.id +
+          '">删除</button>' +
+          "</div></div>"
         );
       })
       .join("");
+
+    list.querySelectorAll("[data-edit-memory]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        editMemory(Number(button.dataset.editMemory), button);
+      });
+    });
+    list.querySelectorAll("[data-delete-memory]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        deleteMemory(Number(button.dataset.deleteMemory));
+      });
+    });
+  }
+
+  async function editMemory(memoryId, button) {
+    if (!requireUserId()) return;
+    const card = button.closest(".version");
+    const current = card ? card.querySelector(".memory-text") : null;
+    const next = window.prompt(
+      "修改这条记忆（改完立即生效，并会重新计算检索向量）：",
+      current ? current.textContent : ""
+    );
+    if (next === null) return;
+    const content = next.trim();
+    if (!content) {
+      showBanner("记忆内容不能为空。", "error", false);
+      return;
+    }
+    button.disabled = true;
+    try {
+      await api("/api/memories/" + memoryId, {
+        method: "PATCH",
+        json: { user_id: Number(state.userId), content: content },
+      });
+      showBanner("记忆已更新。", "success");
+      loadApprovedMemories();
+    } catch (err) {
+      button.disabled = false;
+      showBanner("修改失败：" + err.message, "error", false);
+    }
+  }
+
+  async function deleteMemory(memoryId) {
+    if (!requireUserId()) return;
+    if (!window.confirm("删除后这条记忆不再参与回复，确认删除？")) return;
+    try {
+      await api(
+        "/api/memories/" +
+          memoryId +
+          "?user_id=" +
+          encodeURIComponent(state.userId),
+        { method: "DELETE" }
+      );
+      showBanner("记忆已删除，不再参与回复。", "success");
+      loadApprovedMemories();
+    } catch (err) {
+      showBanner("删除失败：" + err.message, "error", false);
+    }
   }
 
   async function loadMemories() {

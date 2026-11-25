@@ -1,14 +1,17 @@
-"""Memory proposal review API.
+"""Memory API: what is remembered, what awaits review, and editing it.
 
-Two endpoints (design §8):
-
+* ``GET /api/memories?user_id=`` — approved, non-archived memories in use.
+* ``PATCH /api/memories/{id}`` — rewrite one; its stale vector is cleared.
+* ``DELETE /api/memories/{id}?user_id=`` — archive one out of use.
 * ``GET /api/memories/proposals?user_id=`` — this user's **pending** proposals.
 * ``POST /api/memories/proposals/{id}/review`` — approve or reject one.
 
 The human-review rules V1 depends on:
 
-* **Nothing is remembered automatically.** This endpoint is the only writer
-  of ``memories``; the workflow only writes ``memory_proposals``.
+* **Nothing is remembered automatically.** Review approval is the only way a
+  ``memories`` row is *created*; the workflow only writes
+  ``memory_proposals``. Editing and archiving act on rows that already went
+  through that gate.
 * **Approval is atomic.** The proposal is flipped to ``approved`` with a
   compare-and-swap ``UPDATE ... WHERE status = 'pending'`` and the ``memories``
   row is inserted in the *same* transaction. A failure after the update rolls
@@ -128,6 +131,80 @@ def list_memories(
         }
         for memory in rows
     ]
+
+
+class UpdateMemoryRequest(BaseModel):
+    #: Required caller identity; it must own the memory.
+    user_id: int
+    content: str
+
+
+#: Long enough for a real preference, short enough to stay a single fact.
+MAX_MEMORY_CHARS = 2000
+
+
+@router.patch("/{memory_id}")
+def update_memory(
+    memory_id: int,
+    body: UpdateMemoryRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Rewrite an approved memory's text.
+
+    The stored vector describes the old text, so it is cleared here and
+    recomputed lazily the next time retrieval runs — editing a memory must
+    never leave a vector that points at words the memory no longer contains.
+    """
+    auth.ensure_self(body.user_id, request)
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="content must not be empty")
+    if len(content) > MAX_MEMORY_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"content must be at most {MAX_MEMORY_CHARS} characters",
+        )
+
+    memory = session.get(Memory, memory_id)
+    # Another account's memory is indistinguishable from a missing one.
+    if memory is None or memory.user_id != body.user_id or memory.archived_at:
+        raise HTTPException(status_code=404, detail="memory not found")
+
+    memory.content = content
+    memory.embedding = None
+    memory.embedding_model = None
+    session.commit()
+    return {
+        "id": memory.id,
+        "content": memory.content,
+        "source_event_ids": memory.source_event_ids,
+        "approved_at": memory.approved_at,
+    }
+
+
+@router.delete("/{memory_id}")
+def archive_memory(
+    memory_id: int,
+    user_id: int,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Stop using a memory: archived, not destroyed.
+
+    Reply generation and the console only read non-archived rows (see
+    ``app.super_agent.workflows.generate_reply``), so an archived memory is
+    out of the assistant's head while the row — and the audit trail of where
+    it came from — stays intact.
+    """
+    auth.ensure_self(user_id, request)
+    memory = session.get(Memory, memory_id)
+    if memory is None or memory.user_id != user_id or memory.archived_at:
+        raise HTTPException(status_code=404, detail="memory not found")
+
+    memory.archived_at = func.now()
+    session.commit()
+    return {"archived": True, "id": memory_id}
 
 
 @router.get("/proposals")
