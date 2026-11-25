@@ -77,3 +77,15 @@ def test_status_counts_recent_failed_tasks(client, monkeypatch):
 
     assert body["tasks"]["failed_24h"] >= 1
     assert "provider returned 500" in (body["tasks"]["last_error"] or "")
+
+
+def test_status_reports_the_media_sidecars(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ocr_base_url", "http://ocr:8790", raising=False)
+    monkeypatch.setattr(settings, "asr_base_url", None, raising=False)
+
+    body = client.get("/api/system-status?user_id=1").json()
+
+    assert body["media"]["ocr"] is True
+    assert body["media"]["asr"] is False
