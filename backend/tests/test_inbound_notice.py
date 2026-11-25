@@ -159,3 +159,22 @@ def test_queueing_is_idempotent_and_off_when_disabled(notify_on, monkeypatch):
             .where(Task.idempotency_key == f"inbound-notice:{event2_id}")
         ).scalar_one()
     assert count == 0
+
+
+def test_notice_skips_a_non_configured_account(notify_on, monkeypatch):
+    from app.super_agent.workflows import inbound_notice
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        inbound_notice, "_send", lambda chat_id, text: sent.append((chat_id, text))
+    )
+    event_id, other_user = _event()
+    notify_on.notify_user_id = other_user + 1000  # someone else entirely
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        result = inbound_notice.run(session, _task(session, event_id))
+
+    assert result.sent is False
+    assert sent == []
