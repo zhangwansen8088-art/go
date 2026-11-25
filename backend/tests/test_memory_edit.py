@@ -121,3 +121,48 @@ def test_delete_cannot_reach_another_accounts_memory(client):
     response = client.request("DELETE", f"/api/memories/{memory_id}?user_id={other}")
     assert response.status_code == 404
     assert len(client.get(f"/api/memories?user_id={owner}").json()) == 1
+
+
+def test_archived_memories_can_be_listed_and_restored(client):
+    user_id = _user()
+    memory_id = _memory(user_id)
+    assert (
+        client.request(
+            "DELETE", f"/api/memories/{memory_id}?user_id={user_id}"
+        ).status_code
+        == 200
+    )
+
+    archived = client.get(f"/api/memories/archived?user_id={user_id}").json()
+    assert [row["id"] for row in archived] == [memory_id]
+
+    restored = client.post(
+        f"/api/memories/{memory_id}/restore?user_id={user_id}",
+        json={"user_id": user_id},
+    )
+    assert restored.status_code == 200
+
+    assert [m["id"] for m in client.get(f"/api/memories?user_id={user_id}").json()] == [
+        memory_id
+    ]
+    assert client.get(f"/api/memories/archived?user_id={user_id}").json() == []
+
+
+def test_restore_rejects_a_memory_that_is_not_archived_or_not_mine(client):
+    owner = _user()
+    other = _user()
+    memory_id = _memory(owner)
+
+    response = client.post(
+        f"/api/memories/{memory_id}/restore?user_id={owner}",
+        json={"user_id": owner},
+    )
+    assert response.status_code == 404
+
+    assert (
+        client.post(
+            f"/api/memories/{memory_id}/restore?user_id={other}",
+            json={"user_id": other},
+        ).status_code
+        == 404
+    )
