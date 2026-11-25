@@ -126,3 +126,13 @@ curl https://max-kefu.com/                           # 200（客服回归）
   `contact_id`（是谁的事）与 `conflict_memory_id`（与哪条已批准记忆可能冲突，
   只标记不覆盖）；批准时才写 `memories`，并把联系人一起带过去。改动后重建
   `relay worker`
+
+- 自动回复（可选，高风险）：`AUTO_REPLY_ENABLED=true` 才启用，且**每个联系人**
+  还要单独设级别（控制台「联系人」页「改自动回复」）：
+  `0` 不自动 / `1` 只出草稿 / `2` 自动发送。默认全 0，等于没开。
+  `AUTO_REPLY_HOURLY_CAP=5`（滚动一小时按 `outbound_messages` 里 sent 行计数）、
+  `AUTO_REPLY_QUIET_START=22` / `AUTO_REPLY_QUIET_END=8`（本地时间，相等即关闭）。
+  群聊永不自动回；静默时段、超出上限、或有待审核的冲突记忆时，一律降级为草稿，
+  任务本身仍算成功。发送失败只记 `outbound_messages.status=failed`，**不重试**
+  （重试等于给对方发第二条）。控制台手动发送也走同一张表，所以限额与审计覆盖两条路径
+
