@@ -60,6 +60,7 @@
     chat: { key: null, display: null, isGroup: false, platform: null },
     conversations: [],
     chatFilter: "",
+    memoryIndex: null, // id -> content, fetched lazily for candidates
   };
 
   /* ---------- tiny helpers ---------- */
@@ -1162,6 +1163,48 @@
       setMsg("candidates-msg", "", "info");
       loadCandidates();
     });
+    annotateCandidateMemories(rows);
+  }
+
+  async function annotateCandidateMemories(rows) {
+    const ids = new Set();
+    rows.forEach(function (candidate) {
+      (candidate.used_memory_ids || []).forEach(function (id) {
+        ids.add(id);
+      });
+    });
+    if (!ids.size) return;
+    if (!state.memoryIndex) {
+      try {
+        const list = await api(
+          "/api/memories?user_id=" + encodeURIComponent(state.userId)
+        );
+        state.memoryIndex = new Map(
+          list.map(function (memory) {
+            return [memory.id, memory.content];
+          })
+        );
+      } catch (_) {
+        return; // a missing index only hides the annotation
+      }
+    }
+    rows.forEach(function (candidate) {
+      const used = candidate.used_memory_ids || [];
+      if (!used.length) return;
+      const card = document.querySelector(
+        '.candidate[data-candidate="' + candidate.id + '"]'
+      );
+      if (!card || card.querySelector(".candidate-memory")) return;
+      const texts = used.map(function (id) {
+        const content = state.memoryIndex.get(id) || "（已删除或归档）";
+        return content.length > 60 ? content.slice(0, 60) + "…" : content;
+      });
+      const hint = document.createElement("p");
+      hint.className = "hint candidate-memory";
+      hint.innerHTML = "引用记忆：" + texts.map(esc).join("；");
+      const actions = card.querySelector(".candidate-actions");
+      if (actions) card.insertBefore(hint, actions);
+    });
   }
 
   async function loadCandidates() {
@@ -1195,6 +1238,7 @@
       const handled = state.feedback.get(candidate.id);
       const card = document.createElement("article");
       card.className = "candidate";
+      card.dataset.candidate = String(candidate.id);
       card.innerHTML =
         '<div class="candidate-head"><span>#' +
         esc(candidate.id) +
@@ -1580,6 +1624,7 @@
         method: "PATCH",
         json: { user_id: Number(state.userId), content: content },
       });
+      state.memoryIndex = null;
       showBanner("记忆已更新。", "success");
       loadApprovedMemories();
     } catch (err) {
@@ -1599,6 +1644,7 @@
           encodeURIComponent(state.userId),
         { method: "DELETE" }
       );
+      state.memoryIndex = null;
       showBanner("记忆已删除，不再参与回复。", "success");
       loadApprovedMemories();
     } catch (err) {
