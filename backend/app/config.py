@@ -63,6 +63,16 @@ class Settings(BaseSettings):
     #: Signs the login cookie. Unset means login is refused rather than
     #: signed with an empty key; set a random 32+ char value in .env.
     auth_secret: str | None = None
+    #: Daily digest: one message a day summarising the day's new events and
+    #: pending memory proposals, sent over Telegram. Off unless enabled AND a
+    #: chat id is set, so a deployment without it behaves exactly as before.
+    digest_enabled: bool = False
+    #: Local hour (0-23) after which the day's digest may be sent.
+    digest_hour: int = 21
+    #: IANA timezone the hour and "today" are computed in.
+    digest_timezone: str = "Asia/Shanghai"
+    #: Telegram chat that receives the digest (the bot token is the gateway's).
+    digest_chat_id: str | None = None
 
 
 settings = Settings()
