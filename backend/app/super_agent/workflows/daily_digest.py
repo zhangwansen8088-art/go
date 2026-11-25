@@ -90,15 +90,36 @@ def _compose(day: str, events: list[Event], pending: int, new_memories: int) -> 
     return text
 
 
+def _now() -> datetime:
+    """Indirection so a test can pin the clock."""
+    return datetime.now(timezone.utc)
+
+
 def run(session: Session, task: Task) -> DigestResult:
-    """Send today's digest for the task's user; never fails on an empty day."""
+    """Send the digest for the day the task was queued for.
+
+    A retry or a backlog can land after local midnight; "today" at processing
+    time would then silently skip the whole day the task was created for. The
+    queue stamps ``payload["day"]`` (local date), and that day wins.
+    """
     payload = task.payload or {}
     user_id = int(payload.get("user_id") or 0)
     chat_id = _settings().digest_chat_id
     if not user_id or not chat_id:
         return DigestResult(user_id=user_id, event_count=0, sent=False, result_ref=None)
 
-    start, day = _local_midnight_utc(datetime.now(timezone.utc))
+    day_from_task = str(payload.get("day") or "").strip()
+    if day_from_task:
+        try:
+            day_start = datetime.fromisoformat(day_from_task).replace(
+                tzinfo=_zone()
+            )
+        except ValueError:
+            day_start, _ = _local_midnight_utc(_now())
+        else:
+            start, day = day_start.astimezone(timezone.utc), day_from_task
+    else:
+        start, day = _local_midnight_utc(_now())
     events = list(
         session.execute(
             select(Event)
