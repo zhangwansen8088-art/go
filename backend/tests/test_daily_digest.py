@@ -1,0 +1,149 @@
+"""The daily digest: enqueued once per local day, sent once messages exist."""
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+TZ = ZoneInfo("Asia/Shanghai")
+
+
+@pytest.fixture(autouse=True)
+def _schema(alembic_runner):
+    alembic_runner.upgrade("head")
+
+
+@pytest.fixture
+def settings_on(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "digest_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "digest_hour", 21, raising=False)
+    monkeypatch.setattr(settings, "digest_timezone", "Asia/Shanghai", raising=False)
+    monkeypatch.setattr(settings, "digest_chat_id", "999", raising=False)
+    return settings
+
+
+def _user() -> int:
+    from app.db import SessionLocal
+    from app.models.user import User
+
+    with SessionLocal() as session:
+        user = User(email=f"digest-{uuid.uuid4().hex}@example.com")
+        session.add(user)
+        session.commit()
+        return user.id
+
+
+def _events(user_id: int, contents: list[tuple[str, str]]) -> None:
+    from app.db import SessionLocal
+    from app.models.event import Event
+    from app.models.source import DataSource
+
+    with SessionLocal() as session:
+        source = DataSource(user_id=user_id, kind="import", label="摘要测试")
+        session.add(source)
+        session.flush()
+        now = datetime.now(timezone.utc)
+        for sender, content in contents:
+            session.add(
+                Event(
+                    user_id=user_id,
+                    source_id=source.id,
+                    sender=sender,
+                    content=content,
+                    external_id=f"ext-{uuid.uuid4().hex}",
+                    happened_at=now,
+                )
+            )
+        session.commit()
+
+
+def _task_count() -> int:
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        return session.execute(
+            select(func.count()).select_from(Task).where(Task.task_type == "daily_digest")
+        ).scalar_one()
+
+
+def test_enqueues_once_per_day_and_only_after_the_configured_hour(database_url, settings_on):
+    from app.db import SessionLocal
+    from app.digest import enqueue_due
+
+    _user()
+    morning = datetime(2026, 11, 25, 9, 0, tzinfo=TZ)
+    evening = datetime(2026, 11, 25, 21, 30, tzinfo=TZ)
+
+    with SessionLocal() as session:
+        created = enqueue_due(session, morning)
+        session.commit()
+    assert created == 0
+    assert _task_count() == 0
+
+    with SessionLocal() as session:
+        created = enqueue_due(session, evening)
+        session.commit()
+    assert created >= 1
+    first = _task_count()
+    assert first >= 1
+
+    # A second tick the same evening must not add another round of tasks.
+    with SessionLocal() as session:
+        enqueue_due(session, evening + timedelta(hours=1))
+        session.commit()
+    assert _task_count() == first
+
+
+def test_digest_sends_a_summary_of_todays_messages(database_url, settings_on, monkeypatch):
+    from app.super_agent.workflows import daily_digest
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        daily_digest, "_send", lambda chat_id, text: sent.append((chat_id, text))
+    )
+    user_id = _user()
+    _events(user_id, [("甲", "今天去爬山了"), ("乙", "晚上吃火锅吧")])
+
+    from app.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        task = Task(task_type="daily_digest", idempotency_key="k", payload={"user_id": user_id})
+        session.add(task)
+        session.commit()
+        result = daily_digest.run(session, task)
+
+    assert result.sent is True
+    assert len(sent) == 1
+    chat_id, text = sent[0]
+    assert chat_id == "999"
+    assert "2 条" in text
+    assert "甲" in text and "乙" in text
+
+
+def test_digest_sends_nothing_on_an_empty_day(database_url, settings_on, monkeypatch):
+    from app.super_agent.workflows import daily_digest
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        daily_digest, "_send", lambda chat_id, text: sent.append((chat_id, text))
+    )
+    user_id = _user()
+
+    from app.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        task = Task(task_type="daily_digest", idempotency_key="k2", payload={"user_id": user_id})
+        session.add(task)
+        session.commit()
+        result = daily_digest.run(session, task)
+
+    assert result.sent is False
+    assert sent == []

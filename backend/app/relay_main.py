@@ -8,6 +8,8 @@ recovery**. ``app.tasks.reaper.reap_expired`` runs on its own slower cadence
 and commits its own transaction; without that loop a crashed worker's task
 would stay ``processing`` forever (the reaper module docstring says the
 periodic caller is responsible for the transaction, and this is that caller).
+A third, slowest job checks whether a daily digest is due
+(:mod:`app.digest`); its idempotency key makes repeated checks harmless.
 
 Degradation contract: a Redis outage must not take the relay down, and must
 not burn each outbox row's ``MAX_ATTEMPTS`` budget. Before claiming a batch
@@ -26,7 +28,7 @@ import os
 import signal
 import time
 
-from app import relay
+from app import digest, relay
 from app.db import SessionLocal
 from app.queue import RedisQueue
 from app.tasks import reaper
@@ -40,6 +42,11 @@ DEFAULT_POLL_SECONDS = 1.0
 #: is minutes long, so seconds of delay cost nothing, and the UPDATE scans
 #: processing rows.
 DEFAULT_REAP_SECONDS = 30.0
+
+#: How often the daily-digest check runs. The check itself is cheap (an
+#: indexed key lookup per user) and its own key makes repeats harmless, so
+#: a minute is fine; the configured hour decides whether anything happens.
+DEFAULT_DIGEST_SECONDS = 60.0
 
 
 def _positive_float(var: str, default: float) -> float:
@@ -86,6 +93,20 @@ def _reap_once() -> None:
         logger.info("reaped %d expired task lease(s)", reaped)
 
 
+def _enqueue_digests() -> None:
+    """Create any daily digest task that is due; own session and transaction."""
+    with SessionLocal() as session:
+        try:
+            created = digest.enqueue_due(session)
+            session.commit()
+        except Exception:
+            logger.exception("digest enqueue failed; retrying next cycle")
+            session.rollback()
+            return
+    if created:
+        logger.info("enqueued %d daily digest task(s)", created)
+
+
 def _raise_keyboard_interrupt(signum: int, frame: object) -> None:
     """Turn SIGTERM into the same path Ctrl-C takes.
 
@@ -105,11 +126,15 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
     poll = _positive_float("RELAY_POLL_INTERVAL_SECONDS", DEFAULT_POLL_SECONDS)
     reap_every = _positive_float("RELAY_REAP_INTERVAL_SECONDS", DEFAULT_REAP_SECONDS)
+    digest_every = _positive_float(
+        "RELAY_DIGEST_INTERVAL_SECONDS", DEFAULT_DIGEST_SECONDS
+    )
     queue = RedisQueue.from_settings()
     logger.info("relay started")
 
     reachable: bool | None = None
     last_reap = 0.0  # reap on the first cycle
+    last_digest = 0.0  # check for a due digest on the first cycle too
     try:
         while True:
             now = time.monotonic()
@@ -117,6 +142,10 @@ def main() -> None:
             if now - last_reap >= reap_every:
                 last_reap = now
                 _reap_once()
+
+            if now - last_digest >= digest_every:
+                last_digest = now
+                _enqueue_digests()
 
             healthy = _publishable(queue)
             if healthy != reachable:
