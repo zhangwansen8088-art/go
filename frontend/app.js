@@ -2093,6 +2093,11 @@
       memory: "记忆与经历",
       other: "未分类",
     };
+    const EVIDENCE_LABEL = {
+      verbatim: "原话",
+      artifact: "文本材料",
+      impression: "推断",
+    };
     const groups = new Map();
     claims.forEach(function (claim) {
       const key = claim.dimension || "other";
@@ -2116,7 +2121,7 @@
           "<li>" +
           esc(claim.text) +
           ' <span class="event-meta">（' +
-          esc(claim.evidence_level || "?") +
+          esc(EVIDENCE_LABEL[claim.evidence_level] || claim.evidence_level || "?") +
           " · 证据 " +
           ids.length +
           " 条）</span>" +
