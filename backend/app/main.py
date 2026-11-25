@@ -30,6 +30,7 @@ from app.api.gateways import router as gateways_router
 from app.api.memories import router as memories_router
 from app.api.persona import router as persona_router
 from app.api.replies import router as replies_router
+from app.api.system_status import router as system_status_router
 from app.api.usage import router as usage_router
 from app.api.users import router as users_router
 from app.config import settings
@@ -170,6 +171,7 @@ def create_app() -> FastAPI:
     app.include_router(gateways_router)
     app.include_router(conversations_router)
     app.include_router(export_router)
+    app.include_router(system_status_router)
     app.include_router(auth_router)
 
     @app.get("/health")

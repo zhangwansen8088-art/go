@@ -2101,6 +2101,10 @@
       '<span id="pwd-msg" class="msg"></span>' +
       "</div></section>" +
       '<section class="panel">' +
+      '<div class="panel-head"><h2>系统状态</h2></div>' +
+      '<div id="system-status"><div class="empty">读取中…</div></div>' +
+      "</section>" +
+      '<section class="panel">' +
       '<div class="panel-head"><h2>导出我的数据</h2>' +
       '<span class="sub">全部消息、回复、记忆与人格版本，打包成一个 JSON</span></div>' +
       '<div class="action-bar">' +
@@ -2140,6 +2144,60 @@
     $("#accounts-refresh").addEventListener("click", loadAccounts);
     $("#delete-submit").addEventListener("click", deleteMyAccount);
     loadAccounts();
+    loadSystemStatus();
+  }
+
+  async function loadSystemStatus() {
+    if (!requireUserId()) return;
+    const box = $("#system-status");
+    if (!box) return;
+    let status;
+    try {
+      status = await api(
+        "/api/system-status?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      box.innerHTML =
+        '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    const pairs = [];
+    const gateways = status.gateways || {};
+    [
+      ["telegram", "Telegram"],
+      ["whatsapp", "WhatsApp"],
+      ["facebook", "Messenger"],
+    ].forEach(function (entry) {
+      const on = !!(gateways[entry[0]] && gateways[entry[0]].configured);
+      pairs.push([
+        entry[1],
+        '<span class="badge ' + (on ? "done" : "pending") + '">' +
+          (on ? "已配置" : "未配置") + "</span>",
+      ]);
+    });
+    const digest = status.digest || {};
+    pairs.push([
+      "每日摘要",
+      digest.enabled
+        ? "开启 · 每天 " + esc(digest.hour) + ":00（" + esc(digest.timezone) + "）"
+        : "关闭",
+    ]);
+    if (digest.enabled && digest.last_enqueued_at) {
+      pairs.push(["上次摘要任务", esc(fmtTime(digest.last_enqueued_at))]);
+    }
+    const notify = status.notify || {};
+    pairs.push([
+      "新消息提醒",
+      notify.enabled ? "开启 · 免打扰 " + esc(notify.quiet) : "关闭",
+    ]);
+    box.innerHTML =
+      '<dl class="kv">' +
+      pairs
+        .map(function (p) {
+          return "<dt>" + esc(p[0]) + "</dt><dd>" + p[1] + "</dd>";
+        })
+        .join("") +
+      "</dl>";
   }
 
   async function deleteMyAccount() {
