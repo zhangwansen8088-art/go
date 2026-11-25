@@ -175,3 +175,35 @@ def test_login_sets_a_secure_cookie_when_nginx_terminated_tls(
     assert response.status_code == 200
     cookie = response.headers["set-cookie"]
     assert "Secure" in cookie
+
+
+def test_unknown_email_still_runs_a_password_check(client, monkeypatch):
+    """A missing account must not return faster than a wrong password.
+
+    The test watches *what* is verified: the decoy hash, never ``None``.
+    """
+    seen: list[object] = []
+
+    def spy(password: str, stored):
+        seen.append(stored)
+        return False
+
+    monkeypatch.setattr(auth, "verify_password", spy)
+
+    response = client.post(
+        "/api/auth/login", json={"email": "ghost@example.com", "password": "x"}
+    )
+
+    assert response.status_code == 401
+    assert seen and seen[0] is not None
+
+
+def test_absurdly_long_credentials_are_rejected_before_hashing(client):
+    long = "x" * 5000
+
+    assert client.post(
+        "/api/auth/login", json={"email": "a@b.c", "password": long}
+    ).status_code == 422
+    assert client.post(
+        "/api/auth/login", json={"email": long + "@example.com", "password": "x"}
+    ).status_code == 422

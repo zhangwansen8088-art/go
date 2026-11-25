@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from functools import lru_cache
 import secrets
 import time
 
@@ -58,6 +59,17 @@ def hash_password(password: str) -> str:
         dklen=32,
     )
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt.hex()}${digest.hex()}"
+
+
+@lru_cache(maxsize=1)
+def timing_decoy_hash() -> str:
+    """A real hash to verify against when the account does not exist.
+
+    Without this, "no such email" returns before the scrypt work "wrong
+    password" pays for, and the difference tells an attacker which addresses
+    are registered.
+    """
+    return hash_password("decoy-password-never-matches")
 
 
 def verify_password(password: str, stored: str | None) -> bool:
