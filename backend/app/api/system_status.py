@@ -80,6 +80,12 @@ def system_status(
             "whatsapp": {"configured": _whatsapp_on(settings)},
             "facebook": {"configured": _facebook_on(settings)},
         },
+        "media": {
+            # Sidecars are reached over the compose network; the URL is the
+            # only switch (app/ocr.py and app/asr.py treat empty as disabled).
+            "ocr": bool(settings.ocr_base_url),
+            "asr": bool(settings.asr_base_url),
+        },
         "digest": {
             "enabled": bool(settings.digest_enabled and settings.digest_chat_id),
             "hour": settings.digest_hour,

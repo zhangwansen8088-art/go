@@ -2255,6 +2255,17 @@
           (on ? "已配置" : "未配置") + "</span>",
       ]);
     });
+    const media = status.media || {};
+    [
+      ["图片识别（OCR）", media.ocr],
+      ["语音转写（ASR）", media.asr],
+    ].forEach(function (entry) {
+      pairs.push([
+        entry[0],
+        '<span class="badge ' + (entry[1] ? "done" : "pending") + '">' +
+          (entry[1] ? "已配置" : "未配置") + "</span>",
+      ]);
+    });
     const digest = status.digest || {};
     pairs.push([
       "每日摘要",
