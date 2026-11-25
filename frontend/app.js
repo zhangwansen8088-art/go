@@ -57,6 +57,8 @@
     eventsQuery: "",
     eventsDays: 0,
     chat: { key: null, display: null, isGroup: false, platform: null },
+    conversations: [],
+    chatFilter: "",
   };
 
   /* ---------- tiny helpers ---------- */
@@ -2431,6 +2433,9 @@
       '<aside class="chat-list panel">' +
       '<div class="panel-head"><h2>对话</h2>' +
       '<button id="chat-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<div class="field"><input id="chat-filter" type="text" placeholder="按名字搜索对话" value="' +
+      esc(state.chatFilter) +
+      '" /></div>' +
       '<div id="chat-list-body"><div class="empty">加载中…</div></div>' +
       "</aside>" +
       '<section class="chat-thread panel">' +
@@ -2448,6 +2453,10 @@
     $("#chat-refresh").addEventListener("click", function () {
       loadConversations();
       if (state.chat.key) loadThread();
+    });
+    $("#chat-filter").addEventListener("input", function () {
+      state.chatFilter = this.value.trim();
+      renderConversations();
     });
     $("#composer-send").addEventListener("click", sendCompose);
     $("#composer-text").addEventListener("keydown", function (e) {
@@ -2487,12 +2496,44 @@
         '<div class="empty">读取失败：' + esc(err.message) + "</div>";
       return;
     }
+    state.conversations = rows;
+    renderConversations();
+
+    // A new message in the open thread must show up without a manual click,
+    // but re-rendering the thread on every tick would wipe the reply
+    // candidates the user is looking at — so only reload when the count moved.
+    if (state.chat.key) {
+      const mine = rows.find((row) => row.key === state.chat.key);
+      if (mine && Number(mine.count) !== state.chat.count) {
+        state.chat.count = Number(mine.count);
+        loadThread();
+      }
+    }
+  }
+
+  function renderConversations() {
+    const box = $("#chat-list-body");
+    if (!box) return;
+    const rows = state.conversations;
     if (!rows.length) {
       box.innerHTML =
         '<div class="empty">还没有对话。导入文件或接入一个网关后，这里会按对方分组。</div>';
       return;
     }
-    box.innerHTML = rows
+    const needle = state.chatFilter.toLowerCase();
+    const shown = needle
+      ? rows.filter(function (row) {
+          return (
+            String(row.display || "").toLowerCase().indexOf(needle) !== -1 ||
+            String(row.platform || "").toLowerCase().indexOf(needle) !== -1
+          );
+        })
+      : rows;
+    if (!shown.length) {
+      box.innerHTML = '<div class="empty">没有匹配的对话。</div>';
+      return;
+    }
+    box.innerHTML = shown
       .map(function (row) {
         const active = state.chat.key === row.key ? " active" : "";
         return (
@@ -2524,17 +2565,6 @@
         render();
       });
     });
-
-    // A new message in the open thread must show up without a manual click,
-    // but re-rendering the thread on every tick would wipe the reply
-    // candidates the user is looking at — so only reload when the count moved.
-    if (state.chat.key) {
-      const mine = rows.find((row) => row.key === state.chat.key);
-      if (mine && Number(mine.count) !== state.chat.count) {
-        state.chat.count = Number(mine.count);
-        loadThread();
-      }
-    }
   }
 
   async function loadThread() {
