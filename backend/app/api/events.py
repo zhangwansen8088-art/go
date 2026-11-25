@@ -9,10 +9,10 @@ it, because there is no auth header in V1 (design §8, convention 2).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -282,6 +282,10 @@ def list_events(
     status: str | None = None,
     sender: str | None = None,
     chat_id: str | None = None,
+    q: str | None = Query(None, max_length=100),
+    days: int | None = Query(None, ge=1, le=3650),
+    since: datetime | None = None,
+    until: datetime | None = None,
     limit: int = Query(200, ge=1, le=1000),
     session: Session = Depends(get_session),
 ) -> list[dict[str, object]]:
@@ -291,6 +295,10 @@ def list_events(
     header in V1, so a bare event listing must not exist (design §8,
     convention 2). Soft-deleted events are excluded, matching the detail
     endpoint and the reply routes.
+
+    ``q`` matches content or sender, case-insensitively, with ``%`` and ``_``
+    treated as literal text. ``days`` is shorthand for "the last N days";
+    ``since``/``until`` take exact instants.
     """
     stmt = select(Event).where(
         Event.user_id == user_id, Event.deleted_at.is_(None)
@@ -303,6 +311,21 @@ def list_events(
     elif sender is not None:
         # A private thread: the sender *is* the conversation.
         stmt = stmt.where(Event.sender == sender, Event.chat_id.is_(None))
+    if q:
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        stmt = stmt.where(
+            or_(
+                Event.content.ilike(pattern, escape="\\"),
+                Event.sender.ilike(pattern, escape="\\"),
+            )
+        )
+    if days is not None:
+        since = datetime.now(timezone.utc) - timedelta(days=days)
+    if since is not None:
+        stmt = stmt.where(Event.happened_at >= since)
+    if until is not None:
+        stmt = stmt.where(Event.happened_at <= until)
     stmt = stmt.order_by(Event.happened_at.desc(), Event.id.desc()).limit(limit)
     events = session.execute(stmt).scalars().all()
 

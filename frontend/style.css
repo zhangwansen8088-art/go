@@ -391,7 +391,8 @@ body {
 .field input[type="number"],
 .field input[type="email"],
 .field input[type="password"],
-.field input[type="file"] {
+.field input[type="file"],
+.field select {
   padding: 7px 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
