@@ -30,7 +30,13 @@ def _set_session_cookie(response: Response, request: Request, token: str) -> Non
         max_age=auth.SESSION_TTL_SECONDS,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        # nginx terminates TLS and the API sees plain http on the loopback;
+        # X-Forwarded-Proto is how the request says it arrived over https.
+        # Without it the cookie would ship without Secure in production.
+        secure=(
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto") == "https"
+        ),
         path="/",
     )
 

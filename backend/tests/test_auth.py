@@ -153,3 +153,25 @@ def test_login_refuses_when_no_secret_is_configured(client, monkeypatch):
         "/api/auth/login", json={"email": email, "password": "correct horse"}
     )
     assert response.status_code == 503
+
+
+def test_login_sets_a_secure_cookie_when_nginx_terminated_tls(
+    client, monkeypatch
+):
+    user_id = _seed_user()
+    from app.db import SessionLocal
+    from app.models.user import User
+
+    with SessionLocal() as session:
+        email = session.get(User, user_id).email
+
+    # The API itself speaks http on the loopback; nginx says it is https.
+    response = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "correct horse"},
+        headers={"X-Forwarded-Proto": "https"},
+    )
+
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"]
+    assert "Secure" in cookie
