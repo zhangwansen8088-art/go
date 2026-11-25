@@ -861,6 +861,11 @@
         esc(event.sender_name || event.sender) +
         ' <span class="event-meta">#' +
         esc(event.id) +
+        (event.source_label
+          ? " · " + esc(event.source_label)
+          : event.source_kind
+            ? " · " + esc(event.source_kind)
+            : "") +
         "</span></div>" +
         '<div class="event-preview">' +
         esc(event.content_preview || "") +

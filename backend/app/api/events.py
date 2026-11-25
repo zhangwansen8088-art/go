@@ -332,6 +332,13 @@ def list_events(
     ids = [event.id for event in events]
     analyses = _latest_analyses(session, ids)
     counts = _candidate_counts(session, ids)
+    # One query for the user's (few) sources beats a join per row.
+    sources = {
+        source.id: source
+        for source in session.execute(
+            select(DataSource).where(DataSource.user_id == user_id)
+        ).scalars()
+    }
 
     result: list[dict[str, object]] = []
     for event in events:
@@ -347,6 +354,16 @@ def list_events(
             {
                 "id": event.id,
                 "source_id": event.source_id,
+                "source_kind": (
+                    sources[event.source_id].kind
+                    if event.source_id in sources
+                    else None
+                ),
+                "source_label": (
+                    sources[event.source_id].label
+                    if event.source_id in sources
+                    else None
+                ),
                 "happened_at": event.happened_at,
                 "sender": event.sender,
                 "sender_name": event.sender_name,
