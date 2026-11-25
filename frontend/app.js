@@ -893,6 +893,7 @@
       '<div class="back-row">' +
       '<button id="back-events" class="btn small" type="button">← 返回事件列表</button>' +
       '<span class="sub" id="detail-poll"></span>' +
+      '<button id="delete-event" class="btn small danger" type="button" style="margin-left:auto">删除这条消息</button>' +
       "</div>" +
       '<section class="panel">' +
       '<div class="panel-head"><h2 id="detail-title">事件 #' +
@@ -912,8 +913,38 @@
       "</section>";
 
     $("#back-events").addEventListener("click", closeDetail);
+    $("#delete-event").addEventListener("click", deleteCurrentEvent);
     loadDetail();
     loadCandidates();
+  }
+
+  async function deleteCurrentEvent() {
+    if (!requireUserId()) return;
+    const id = state.detailEventId;
+    if (id == null) return;
+    if (
+      !window.confirm(
+        "删除这条消息？它会从事件列表、对话和可生成回复的消息中消失（软删除，库里仍保留审计记录）。"
+      )
+    ) {
+      return;
+    }
+    const button = $("#delete-event");
+    button.disabled = true;
+    try {
+      await api(
+        "/api/events/" +
+          encodeURIComponent(id) +
+          "?user_id=" +
+          encodeURIComponent(state.userId),
+        { method: "DELETE" }
+      );
+      showBanner("消息已删除。", "success");
+      closeDetail();
+    } catch (err) {
+      button.disabled = false;
+      setMsg("detail-msg", "删除失败：" + err.message, "error");
+    }
   }
 
   async function loadDetail(options) {

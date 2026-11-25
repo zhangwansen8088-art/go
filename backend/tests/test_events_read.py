@@ -680,3 +680,57 @@ def test_list_returns_the_sender_name_when_known(client):
 
     assert rows[0]["sender"] == "15551234567"
     assert rows[0]["sender_name"] == "张三"
+
+
+def test_delete_soft_deletes_and_hides_the_event(client):
+    account = _make_user_source("del")
+    now = datetime.now(timezone.utc)
+    event_id = _make_event(
+        account.user_id,
+        account.source_id,
+        sender="甲",
+        content="要删的消息",
+        status="ready",
+        happened_at=now,
+    )
+
+    response = client.request(
+        "DELETE", f"/api/events/{event_id}?user_id={account.user_id}"
+    )
+    assert response.status_code == 204
+
+    listed = client.get(f"/api/events?user_id={account.user_id}").json()
+    assert [row["id"] for row in listed] == []
+    assert (
+        client.get(
+            f"/api/events/{event_id}?user_id={account.user_id}"
+        ).status_code
+        == 404
+    )
+    # Deleting twice must not pretend the second delete worked.
+    again = client.request(
+        "DELETE", f"/api/events/{event_id}?user_id={account.user_id}"
+    )
+    assert again.status_code == 404
+
+
+def test_delete_cannot_reach_another_accounts_event(client):
+    owner = _make_user_source("owner")
+    other = _make_user_source("other")
+    now = datetime.now(timezone.utc)
+    event_id = _make_event(
+        owner.user_id,
+        owner.source_id,
+        sender="甲",
+        content="别人的消息",
+        status="ready",
+        happened_at=now,
+    )
+
+    response = client.request(
+        "DELETE", f"/api/events/{event_id}?user_id={other.user_id}"
+    )
+    assert response.status_code == 404
+
+    listed = client.get(f"/api/events?user_id={owner.user_id}").json()
+    assert [row["id"] for row in listed] == [event_id]
