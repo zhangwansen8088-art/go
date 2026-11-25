@@ -94,3 +94,29 @@ def test_health_and_ready_endpoints(alembic_runner):
     assert client.get("/health").json() == {"status": "ok"}
     ready = client.get("/ready")
     assert ready.status_code == 200
+
+
+def test_every_migration_rolls_back_to_base_and_forward_again(alembic_runner, database_url):
+    """A backup restore is not the only rollback path: alembic must work too.
+
+    Downgrading to base and upgrading again exercises each downgrade() in
+    reverse order; a broken one would only surface during a real rollback.
+    """
+    from sqlalchemy import create_engine, inspect
+
+    alembic_runner.downgrade("base")
+
+    engine = create_engine(database_url)
+    try:
+        assert "events" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+
+    alembic_runner.upgrade("head")
+
+    engine = create_engine(database_url)
+    try:
+        assert "events" in inspect(engine).get_table_names()
+        assert "users" in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
