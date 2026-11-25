@@ -275,6 +275,9 @@ def run(session: Session, task: Task) -> ProposalResult:
             pg_insert(MemoryProposal)
             .values(
                 user_id=event.user_id,
+                # Whose conversation this came from: approval copies it onto
+                # the memory, so a fact about one person stays theirs.
+                contact_id=event.contact_id,
                 content=memory,
                 source_event_ids=source_event_ids,
                 status="pending",

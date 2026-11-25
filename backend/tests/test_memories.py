@@ -1197,3 +1197,26 @@ def test_an_empty_answer_is_retried_once_before_giving_up(
     proposals = session.execute(select(MemoryProposal)).scalars().all()
     assert [p.content for p in proposals] == ["阿明下周三去深圳出差三天"]
     assert outcome.details.proposal_ids == [proposals[0].id]
+
+
+def test_workflow_proposal_keeps_the_events_contact(
+    alembic_runner, session, fake_gateway
+):
+    """A fact learned in one person's conversation must not become global."""
+    from app.models.contact import Contact
+
+    alembic_runner.upgrade("head")
+    user, event = _seed_user_with_event(session)
+    contact = Contact(user_id=user.id, display_name="客户王", relation="client")
+    session.add(contact)
+    session.flush()
+    event.contact_id = contact.id
+    feedback = _seed_feedback(session, event)
+    task = _make_task(session, feedback)
+    session.commit()
+
+    orchestrator.run(session, task)
+    session.commit()
+
+    proposal = session.execute(select(MemoryProposal)).scalars().one()
+    assert proposal.contact_id == contact.id

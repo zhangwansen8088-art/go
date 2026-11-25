@@ -28,7 +28,7 @@ import os
 import signal
 import time
 
-from app import digest, relay
+from app import digest, relay, tidy
 from app.db import SessionLocal
 from app.queue import RedisQueue
 from app.tasks import reaper
@@ -107,6 +107,20 @@ def _enqueue_digests() -> None:
         logger.info("enqueued %d daily digest task(s)", created)
 
 
+def _enqueue_tidies() -> None:
+    """Create any nightly memory tidy task that is due; own transaction."""
+    with SessionLocal() as session:
+        try:
+            created = tidy.enqueue_due(session)
+            session.commit()
+        except Exception:
+            logger.exception("tidy enqueue failed; retrying next cycle")
+            session.rollback()
+            return
+    if created:
+        logger.info("enqueued %d daily tidy task(s)", created)
+
+
 def _raise_keyboard_interrupt(signum: int, frame: object) -> None:
     """Turn SIGTERM into the same path Ctrl-C takes.
 
@@ -150,6 +164,7 @@ def main() -> None:
             if now - last_digest >= digest_every:
                 last_digest = now
                 _enqueue_digests()
+                _enqueue_tidies()
 
             healthy = _publishable(queue)
             if healthy != reachable:

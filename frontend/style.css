@@ -882,6 +882,13 @@ body {
   font-size: 12px;
 }
 
+/* A tidy candidate that argues with an approved memory. Advisory only: the
+   reviewer decides, and the old row has not been touched. */
+.version-meta .warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 .version-actions {
   display: flex;
   flex-wrap: wrap;

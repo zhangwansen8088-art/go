@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 
 from app import auth
 from app.db import get_session
+from app.models.contact import Contact
 from app.models.event import Event
 from app.models.memory import Memory
 from app.models.memory_proposal import MemoryProposal
@@ -72,6 +73,11 @@ def _serialize(proposal: MemoryProposal) -> dict[str, object]:
         "id": proposal.id,
         "user_id": proposal.user_id,
         "content": proposal.content,
+        # Whose fact this is: the reviewer sees the name, not just an id.
+        "contact_id": proposal.contact_id,
+        "contact_name": None,
+        # An approved memory this candidate argues with (advisory only).
+        "conflict_memory_id": proposal.conflict_memory_id,
         "source_event_ids": list(proposal.source_event_ids or []),
         "status": proposal.status,
         "created_at": proposal.created_at,
@@ -279,7 +285,22 @@ def list_pending_proposals(
         )
         .order_by(MemoryProposal.id)
     ).scalars().all()
-    return [_serialize(row) for row in rows]
+    contact_ids = {row.contact_id for row in rows if row.contact_id is not None}
+    names: dict[int, str] = {}
+    if contact_ids:
+        names = dict(
+            session.execute(
+                select(Contact.id, Contact.display_name).where(
+                    Contact.user_id == user_id, Contact.id.in_(contact_ids)
+                )
+            ).all()
+        )
+    payload = []
+    for row in rows:
+        item = _serialize(row)
+        item["contact_name"] = names.get(row.contact_id) if row.contact_id else None
+        payload.append(item)
+    return payload
 
 
 @router.post("/proposals/{proposal_id}/review")
@@ -306,6 +327,7 @@ def review_proposal(
     target = _ACTION_STATUS[body.action]
     user_id = proposal.user_id
     content = proposal.content
+    contact_id = proposal.contact_id
     source_event_ids = list(proposal.source_event_ids or [])
 
     if target == "approved" and not _events_belong_to_user(
@@ -345,6 +367,9 @@ def review_proposal(
     if target == "approved":
         memory = Memory(
             user_id=user_id,
+            # Carried through from the proposal: a fact learned in one
+            # conversation stays scoped to that person.
+            contact_id=contact_id,
             content=content,
             source_event_ids=source_event_ids,
             approved_at=func.now(),

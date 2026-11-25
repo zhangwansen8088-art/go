@@ -31,6 +31,7 @@ from app.models.task import Task
 from app.super_agent.workflows import (
     analyze_event,
     daily_digest,
+    daily_tidy,
     distill_persona,
     generate_reply,
     inbound_notice,
@@ -54,6 +55,7 @@ WORKFLOWS: dict[str, ModuleType] = {
     "memory_proposal": propose_memory,
     "persona_distillation": distill_persona,
     "daily_digest": daily_digest,
+    "daily_tidy": daily_tidy,
     "inbound_notice": inbound_notice,
 }
 

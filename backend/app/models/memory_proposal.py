@@ -63,6 +63,16 @@ class MemoryProposal(Base):
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id"), nullable=False
     )
+    #: Whose fact this is. ``None`` means a global fact; approval copies it
+    #: onto the memory so scoping survives the review step.
+    contact_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("contacts.id"), nullable=True
+    )
+    #: An approved memory this candidate argues with. Advisory only — the old
+    #: row is never modified, and review decides which one stands.
+    conflict_memory_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("memories.id"), nullable=True
+    )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     # Events that support this proposal. Every id must belong to ``user_id``;
     # the workflow validates model-suggested ids and the reviewer endpoint
