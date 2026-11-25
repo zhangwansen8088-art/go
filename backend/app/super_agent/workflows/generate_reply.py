@@ -462,7 +462,10 @@ def _rank_by_vectors(
 
 
 def _approved_memories(
-    session: Session, user_id: int, query: str | None = None
+    session: Session,
+    user_id: int,
+    query: str | None = None,
+    contact_id: int | None = None,
 ) -> list[Memory]:
     """This user's approved, non-archived memories.
 
@@ -474,11 +477,13 @@ def _approved_memories(
     """
     if not isinstance(user_id, int):
         return []
+    from app.contacts import contact_memory_filter
+
     rows = list(
         session.execute(
             select(Memory)
             .where(
-                Memory.user_id == user_id,
+                contact_memory_filter(user_id, contact_id),
                 Memory.approved_at.is_not(None),
                 Memory.archived_at.is_(None),
             )
@@ -504,6 +509,7 @@ def build_memory_section(
     user_id: int,
     budget: int = DEFAULT_MEMORY_BUDGET,
     query: str | None = None,
+    contact_id: int | None = None,
 ) -> tuple[str, list[int]]:
     """The approved-memory section and the ids of the memories it actually sent.
 
@@ -528,7 +534,7 @@ def build_memory_section(
         return "", []
     budget = coerced
 
-    memories = _approved_memories(session, user_id, query)
+    memories = _approved_memories(session, user_id, query, contact_id)
     if not memories:
         return "", []
 
@@ -659,8 +665,10 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
         )
         if part
     )
+    # This conversation's memories: the contact's own plus the global ones.
+    # A reply to a client must not be shaped by what was learned about family.
     memory_section, used_memory_ids = build_memory_section(
-        session, event.user_id, query=memory_query
+        session, event.user_id, query=memory_query, contact_id=event.contact_id
     )
 
     with usage.record_model_calls(event.user_id, "reply_generation"):

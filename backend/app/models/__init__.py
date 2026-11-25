@@ -36,3 +36,5 @@ __all__ = [
     "Task",
     "User",
 ]
+
+from app.models.contact import Contact, ContactAccount  # noqa: E402,F401

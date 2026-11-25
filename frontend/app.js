@@ -288,6 +288,10 @@
       renderChatView();
       return;
     }
+    if (state.view === "contacts") {
+      renderContactsView();
+      return;
+    }
     if (state.view === "account") {
       renderAccountView();
       return;
@@ -2397,6 +2401,226 @@
   }
 
   /* ---------- account view ---------- */
+
+  /* ---------- contacts view ---------- */
+
+  const RELATION_LABEL = {
+    family: "家人",
+    friend: "朋友",
+    colleague: "同事",
+    client: "客户",
+    other: "其他",
+  };
+
+  function renderContactsView() {
+    stopAllTimers();
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>联系人</h2>' +
+      '<span class="sub">同一个人的多个平台账号合并成一个联系人；记忆按联系人归属</span>' +
+      '<button id="contacts-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">只有你手动建立的联系人，系统不会自己猜。建档后，这个人的消息会自动挂到他名下；给他记的事实只影响和他的回复。</p>' +
+      '<div class="row">' +
+      '<div class="field"><label for="contact-name">名字</label>' +
+      '<input id="contact-name" type="text" placeholder="例如 妈妈 / 客户王" /></div>' +
+      '<div class="field"><label for="contact-relation">关系</label>' +
+      '<select id="contact-relation">' +
+      Object.entries(RELATION_LABEL)
+        .map(([k, v]) => '<option value="' + k + '">' + v + "</option>")
+        .join("") +
+      "</select></div>" +
+      '<div class="field"><label for="contact-platform">平台</label>' +
+      '<select id="contact-platform">' +
+      '<option value="whatsapp">WhatsApp</option>' +
+      '<option value="telegram">Telegram</option>' +
+      '<option value="facebook">Messenger</option>' +
+      '<option value="import">导入</option>' +
+      "</select></div>" +
+      '<div class="field"><label for="contact-handle">账号（对方 ID）</label>' +
+      '<input id="contact-handle" type="text" placeholder="手机号或数字 ID" /></div>' +
+      '<button id="contact-create" class="btn primary" type="button">新建联系人</button>' +
+      '<span id="contact-msg" class="msg"></span>' +
+      "</div></section>" +
+      '<section class="panel"><div id="contacts-body"><div class="empty">加载中…</div></div></section>';
+
+    $("#contacts-refresh").addEventListener("click", loadContacts);
+    $("#contact-create").addEventListener("click", createContact);
+    loadContacts();
+  }
+
+  async function createContact() {
+    if (!requireUserId()) return;
+    const name = $("#contact-name").value.trim();
+    const handle = $("#contact-handle").value.trim();
+    if (!name) {
+      setMsg("contact-msg", "名字不能为空。", "error");
+      return;
+    }
+    const body = {
+      user_id: Number(state.userId),
+      display_name: name,
+      relation: $("#contact-relation").value,
+      accounts: handle
+        ? [{ platform: $("#contact-platform").value, handle: handle }]
+        : [],
+    };
+    const button = $("#contact-create");
+    button.disabled = true;
+    try {
+      await api("/api/contacts?user_id=" + encodeURIComponent(state.userId), {
+        method: "POST",
+        json: body,
+      });
+      $("#contact-name").value = "";
+      $("#contact-handle").value = "";
+      setMsg("contact-msg", "已建立联系人：" + name, "success");
+      loadContacts();
+    } catch (err) {
+      setMsg(
+        "contact-msg",
+        err.status === 409 ? "同名联系人已存在，或这个账号已属于别人。" : "创建失败：" + err.message,
+        "error"
+      );
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function loadContacts() {
+    if (!requireUserId()) return;
+    const box = $("#contacts-body");
+    if (!box) return;
+    let rows;
+    try {
+      rows = await api(
+        "/api/contacts?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      box.innerHTML =
+        '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (!rows.length) {
+      box.innerHTML =
+        '<div class="empty">还没有联系人。上面的表单建一个，或先给某个账号补上平台账号。</div>';
+      return;
+    }
+    box.innerHTML = rows
+      .map(function (c) {
+        const accounts = (c.accounts || [])
+          .map((a) => esc(a.platform) + " · " + esc(a.handle))
+          .join("，");
+        return (
+          '<div class="version"><div class="version-head">' +
+          '<span class="version-title">' + esc(c.display_name) + "</span>" +
+          (c.relation
+            ? '<span class="badge active">' +
+              esc(RELATION_LABEL[c.relation] || c.relation) +
+              "</span>"
+            : "") +
+          '<span class="event-meta">#' + esc(c.id) + "</span></div>" +
+          '<div class="version-meta"><span>账号：' +
+          (accounts || "（未绑定）") +
+          "</span></div>" +
+          (c.note
+            ? '<div class="version-meta"><span>备注：' + esc(c.note) + "</span></div>"
+            : "") +
+          '<div class="version-actions">' +
+          '<button class="btn small" type="button" data-contact-memories="' +
+          c.id +
+          '">看他的记忆</button>' +
+          '<button class="btn small" type="button" data-contact-rename="' +
+          c.id +
+          '" data-current="' + esc(c.display_name) +
+          '">改名</button>' +
+          '<button class="btn small danger" type="button" data-contact-delete="' +
+          c.id +
+          '" data-name="' + esc(c.display_name) +
+          '">删除</button>' +
+          "</div>" +
+          '<div class="claim-group" data-contact-panel="' + c.id + '" hidden></div>' +
+          "</div>"
+        );
+      })
+      .join("");
+
+    box.querySelectorAll("[data-contact-memories]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        showContactMemories(Number(b.dataset.contactMemories), b);
+      });
+    });
+    box.querySelectorAll("[data-contact-rename]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        renameContact(Number(b.dataset.contactRename), b.dataset.current);
+      });
+    });
+    box.querySelectorAll("[data-contact-delete]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        deleteContact(Number(b.dataset.contactDelete), b.dataset.name);
+      });
+    });
+  }
+
+  async function showContactMemories(contactId, button) {
+    const panel = document.querySelector('[data-contact-panel="' + contactId + '"]');
+    if (!panel) return;
+    if (!panel.hidden) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    panel.innerHTML = '<div class="empty">加载中…</div>';
+    try {
+      const rows = await api(
+        "/api/memories?user_id=" + encodeURIComponent(state.userId) +
+          "&contact_id=" + contactId
+      );
+      panel.innerHTML = rows.length
+        ? "<h4>这个人的记忆（" + rows.length + " 条）</h4><ul>" +
+          rows.map((m) => "<li>" + esc(m.content) + "</li>").join("") +
+          "</ul>"
+        : '<div class="hint">这个人名下还没有记忆。全局记忆不显示在这里。</div>';
+    } catch (err) {
+      panel.innerHTML = '<div class="hint bad">读取失败：' + esc(err.message) + "</div>";
+    }
+  }
+
+  async function renameContact(contactId, current) {
+    const next = window.prompt("新的名字：", current || "");
+    if (next === null) return;
+    const name = next.trim();
+    if (!name) return;
+    try {
+      await api(
+        "/api/contacts/" + contactId + "?user_id=" + encodeURIComponent(state.userId),
+        { method: "PATCH", json: { user_id: Number(state.userId), display_name: name } }
+      );
+      showBanner("已改名为 " + name + "。", "success");
+      loadContacts();
+    } catch (err) {
+      showBanner("改名失败：" + err.message, "error", false);
+    }
+  }
+
+  async function deleteContact(contactId, name) {
+    if (
+      !window.confirm(
+        "删除联系人「" + name + "」？\n\n他名下的记忆会变成全局记忆，他的消息保留但不再有档案。"
+      )
+    ) {
+      return;
+    }
+    try {
+      await api(
+        "/api/contacts/" + contactId + "?user_id=" + encodeURIComponent(state.userId),
+        { method: "DELETE" }
+      );
+      showBanner("联系人已删除。", "success");
+      loadContacts();
+    } catch (err) {
+      showBanner("删除失败：" + err.message, "error", false);
+    }
+  }
 
   function renderAccountView() {
     stopAllTimers();

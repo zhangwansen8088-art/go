@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import auth
 from app.api.auth import router as auth_router
+from app.api.contacts import router as contacts_router
 from app.api.conversations import router as conversations_router
 from app.api.data_sources import router as data_sources_router
 from app.api.events import router as events_router
@@ -189,6 +190,7 @@ def create_app() -> FastAPI:
     app.include_router(data_sources_router)
     app.include_router(gateways_router)
     app.include_router(conversations_router)
+    app.include_router(contacts_router)
     app.include_router(export_router)
     app.include_router(system_status_router)
     app.include_router(auth_router)

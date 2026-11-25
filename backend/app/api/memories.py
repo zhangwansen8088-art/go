@@ -107,6 +107,7 @@ def _events_belong_to_user(
 @router.get("")
 def list_memories(
     user_id: int,
+    contact_id: int | None = Query(None),
     limit: int = Query(200, ge=1, le=1000),
     session: Session = Depends(get_session),
 ) -> list[dict[str, object]]:
@@ -116,9 +117,14 @@ def list_memories(
     actually remembers right now — the console needs both to be honest about
     it. Archived rows are excluded, matching what reply generation reads.
     """
+    conditions = [Memory.user_id == user_id, Memory.archived_at.is_(None)]
+    if contact_id is not None:
+        # Contact view: this person's facts only — not the global ones, which
+        # the console shows in the unfiltered list.
+        conditions.append(Memory.contact_id == contact_id)
     rows = session.execute(
         select(Memory)
-        .where(Memory.user_id == user_id, Memory.archived_at.is_(None))
+        .where(*conditions)
         .order_by(Memory.approved_at.desc(), Memory.id.desc())
         .limit(limit)
     ).scalars().all()
@@ -128,6 +134,7 @@ def list_memories(
             "content": memory.content,
             "source_event_ids": memory.source_event_ids,
             "approved_at": memory.approved_at,
+            "contact_id": memory.contact_id,
         }
         for memory in rows
     ]
