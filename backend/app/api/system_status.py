@@ -7,7 +7,7 @@ the login cookie like every other ``/api/*`` route.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -60,6 +60,18 @@ def system_status(
     last_digest = session.execute(
         select(func.max(Task.created_at)).where(Task.task_type == "daily_digest")
     ).scalar_one_or_none()
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    failed_24h = session.execute(
+        select(func.count())
+        .select_from(Task)
+        .where(Task.status == "failed", Task.finished_at >= since)
+    ).scalar_one()
+    last_failure = session.execute(
+        select(Task.error, Task.finished_at)
+        .where(Task.status == "failed", Task.finished_at.is_not(None))
+        .order_by(Task.finished_at.desc())
+        .limit(1)
+    ).first()
 
     return {
         "server_time": datetime.now(timezone.utc).isoformat(),
@@ -74,6 +86,13 @@ def system_status(
             "timezone": settings.digest_timezone,
             "user_id": settings.digest_user_id,
             "last_enqueued_at": last_digest,
+        },
+        "tasks": {
+            "failed_24h": int(failed_24h),
+            "last_failed_at": last_failure[1] if last_failure else None,
+            # One truncated line is enough to point at a cause; the full text
+            # is in the worker log.
+            "last_error": (last_failure[0] or "")[:200] if last_failure else None,
         },
         "notify": {
             "enabled": bool(settings.notify_enabled and settings.notify_chat_id),

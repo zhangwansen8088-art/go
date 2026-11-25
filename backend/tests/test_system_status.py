@@ -44,3 +44,36 @@ def test_status_reports_configured_gateways_and_features(client, monkeypatch):
     # place for them.
     assert "SUPERSECRET" not in repr(body)
     assert "999" not in repr(body)
+
+def test_status_counts_recent_failed_tasks(client, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.db import SessionLocal
+    from app.models.task import Task
+
+    with SessionLocal() as session:
+        session.add_all(
+            [
+                Task(
+                    task_type="event_analysis",
+                    idempotency_key="fail-1",
+                    payload={},
+                    status="failed",
+                    error="provider returned 500",
+                    finished_at=datetime.now(timezone.utc),
+                ),
+                Task(
+                    task_type="event_analysis",
+                    idempotency_key="ok-1",
+                    payload={},
+                    status="succeeded",
+                    finished_at=datetime.now(timezone.utc),
+                ),
+            ]
+        )
+        session.commit()
+
+    body = client.get("/api/system-status?user_id=1").json()
+
+    assert body["tasks"]["failed_24h"] >= 1
+    assert "provider returned 500" in (body["tasks"]["last_error"] or "")
