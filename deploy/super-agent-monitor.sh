@@ -1,5 +1,5 @@
 #!/bin/bash
-# super-agent 巡检：API 存活、容器状态、备份新鲜度、任务失败率
+# super-agent 巡检：API 存活、容器状态、备份新鲜度（本机+异地）、任务失败率
 # 有问题时通过 Telegram 发给主人；同样的告警只发一次，恢复后再发一条。
 #
 # 安装：/home/ubuntu/super-agent-monitor.sh，cron 每 5 分钟。
@@ -15,6 +15,10 @@ LOG_FILE=/home/ubuntu/super-agent-monitor.log
 CHAT_ID="${MONITOR_CHAT_ID:-6291943220}"
 BACKUP_MAX_AGE_MIN="${BACKUP_MAX_AGE_MIN:-90}"
 FAILED_TASK_LIMIT="${FAILED_TASK_LIMIT:-3}"
+#: 异地副本（备份脚本每小时 rsync 到 bak；它自己失败不会发通知）
+OFFSITE_HOST="${BACKUP_OFFSITE:-ubuntu@43.128.56.51}"
+OFFSITE_KEY="${BACKUP_OFFSITE_KEY:-/home/ubuntu/.ssh/backup_key}"
+OFFSITE_MAX_AGE_MIN="${OFFSITE_MAX_AGE_MIN:-180}"
 
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG_FILE"; }
 
@@ -53,6 +57,22 @@ else
   age_min=$(( ( $(date +%s) - $(stat -c %Y "$newest") ) / 60 ))
   if [ "$age_min" -gt "$BACKUP_MAX_AGE_MIN" ]; then
     problems+=("最近一次备份在 ${age_min} 分钟前（阈值 ${BACKUP_MAX_AGE_MIN}）")
+  fi
+fi
+
+# 3b. 异地副本是否新鲜——rsync 失败时本地文件仍新，只有这里能发现
+if [ -r "$OFFSITE_KEY" ]; then
+  offsite_epoch=$(ssh -i "$OFFSITE_KEY" -o BatchMode=yes -o ConnectTimeout=10 \
+    "$OFFSITE_HOST" \
+    'f=$(ls -1t /home/ubuntu/super-agent-backups/super-agent-*.sql.gz 2>/dev/null | head -1); [ -n "$f" ] && stat -c %Y "$f"' \
+    2>/dev/null)
+  if [ -z "$offsite_epoch" ]; then
+    problems+=("异地备份不可读（$OFFSITE_HOST）")
+  else
+    offsite_age_min=$(( ( $(date +%s) - offsite_epoch ) / 60 ))
+    if [ "$offsite_age_min" -gt "$OFFSITE_MAX_AGE_MIN" ]; then
+      problems+=("异地最新备份在 ${offsite_age_min} 分钟前（阈值 ${OFFSITE_MAX_AGE_MIN}）")
+    fi
   fi
 fi
 

@@ -67,6 +67,7 @@ curl https://max-kefu.com/                           # 200（客服回归）
 | API 存活 | `http://127.0.0.1:8000/health` 5 秒内 200 |
 | 容器状态 | `docker compose ps` 全部 running |
 | 备份新鲜度 | 最新 dump 不超过 90 分钟 |
+| 异地新鲜度 | bak 上最新 dump 不超过 180 分钟（rsync 失败时本地仍新，只有这里能发现） |
 | 任务失败率 | 最近一小时失败任务 < 3 |
 
 同样的故障只通知一次，恢复后再发一条「已恢复」。手工跑一次：`/home/ubuntu/super-agent-monitor.sh`；
