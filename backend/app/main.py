@@ -101,10 +101,47 @@ def _install_auth_guard(app: FastAPI) -> None:
         return await call_next(request)
 
 
+def _install_security_headers(app: FastAPI) -> None:
+    """Browser-side hardening for every response, errors included.
+
+    The console is a single page served from this origin with external CSS/JS
+    and no framed content, so the policy can stay strict; ``style-src`` keeps
+    ``'unsafe-inline'`` because the page sets a handful of inline grid styles.
+    HSTS is sent only on a request nginx marked as HTTPS — the app itself
+    speaks plain HTTP on the loopback.
+    """
+
+    @app.middleware("http")
+    async def _add_security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
+        response = await call_next(request)
+        headers = response.headers
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "DENY")
+        headers.setdefault("Referrer-Policy", "no-referrer")
+        headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; "
+            "connect-src 'self'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none'",
+        )
+        forwarded = request.headers.get("x-forwarded-proto", "")
+        if request.url.scheme == "https" or forwarded == "https":
+            headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
+
+
 def create_app() -> FastAPI:
     _configure_logging()
     app = FastAPI(title="Super-agent API")
     _install_auth_guard(app)
+    _install_security_headers(app)
     origins = _allowed_origins()
     if origins:
         # Off by default: V1 has no auth and object ids are enumerable, so an
