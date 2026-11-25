@@ -92,6 +92,8 @@ curl https://max-kefu.com/                           # 200（客服回归）
 - 模型走云端 `deepseek-flash`，`MEM_LLM_REASONING_EFFORT=low`（思考模型不吃光输出预算）
 - 登录在应用内：`/api/*` 需会话 Cookie；账号在控制台「账号」页创建，
   首个密码用服务器上的 `python -m app.set_password <email>` 写入
+- `.env` 必须设 `AUTH_SECRET`（随机 32+ 字符，用于签名会话 Cookie）；
+  不设或留空时登录一律 503
 - 改密码（含 `set_password` 重置）会把 `users.session_version` 加一，
   其它设备上的旧 Cookie 立即失效；改密码的这台会拿到新 Cookie 保持登录
 - 登录失败限速在 API 进程内存里：同一 IP 15 分钟内错 5 次即 429（带
