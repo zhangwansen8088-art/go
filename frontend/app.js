@@ -10,6 +10,7 @@
   "use strict";
 
   const SOURCE_KEY = "super-agent:source-id";
+  const EVENTS_FILTER_KEY = "super-agent:events-filter";
   const POLL_MS = 2000;
   const CANDIDATE_WAIT_MS = 90 * 1000; // stop waiting for candidates after 90s
   const PERSONA_WAIT_MS = 10 * 60 * 1000; // stop polling a distillation after 10min
@@ -62,6 +63,19 @@
     chatFilter: "",
     memoryIndex: null, // id -> content, fetched lazily for candidates
   };
+
+  // Filters survive a reload; a page that forgets what you were looking at
+  // makes you redo the search every time.
+  try {
+    const savedFilter = JSON.parse(readSaved(EVENTS_FILTER_KEY) || "{}");
+    if (savedFilter && typeof savedFilter === "object") {
+      state.eventsQuery = String(savedFilter.q || "");
+      state.eventsDays = Number(savedFilter.days) || 0;
+      state.eventsStatus = String(savedFilter.status || "");
+    }
+  } catch (_) {
+    /* a corrupt entry just means default filters */
+  }
 
   /* ---------- tiny helpers ---------- */
 
@@ -406,6 +420,14 @@
     state.eventsQuery = ($("#events-q").value || "").trim();
     state.eventsDays = Number(($("#events-days").value || "0"));
     state.eventsStatus = $("#events-status").value || "";
+    writeSaved(
+      EVENTS_FILTER_KEY,
+      JSON.stringify({
+        q: state.eventsQuery,
+        days: state.eventsDays,
+        status: state.eventsStatus,
+      })
+    );
     loadEvents();
   }
 
