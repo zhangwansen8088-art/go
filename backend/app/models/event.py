@@ -51,6 +51,12 @@ class Event(Base):
     #: Human-readable name of that conversation (the group title).
     chat_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Original media in object storage (app/media_store.py). NULL for text
+    #: messages, and for any deployment without object storage configured.
+    media_bucket: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     status: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("'received'")
     )

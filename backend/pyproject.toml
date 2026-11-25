@@ -14,6 +14,9 @@ dependencies = [
     # Concrete task queue client (app/queue.py); the relay publishes and the
     # worker consumes through a Redis list.
     "redis>=5,<6",
+    # S3-compatible object storage for media originals (app/media_store.py).
+    # Only imported when MEDIA_* is configured; the console works without it.
+    "boto3>=1.35",
     # Persona distillation reuses the mem-persona algorithm layer (extract /
     # validate / merge). It is a sibling checkout, installed as an editable
     # path dependency so both projects can evolve independently.
