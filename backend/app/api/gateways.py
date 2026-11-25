@@ -37,6 +37,7 @@ from app.gateways import meta
 from app.imports.text_export import external_id_for
 from app.models.event import Event
 from app.models.source import DataSource
+from app.auto_reply import queue_if_eligible
 from app.notify import queue_notice
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,8 @@ async def receive_webhook(
         session.flush()
         _queue_event_analysis(session, event)
         queue_notice(session, event, platform)
+        # Reads a level the operator set; queues nothing unless it is >= 1.
+        queue_if_eligible(session, event)
         imported += 1
     session.commit()
 

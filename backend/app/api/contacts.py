@@ -38,6 +38,7 @@ class CreateContactRequest(BaseModel):
     display_name: str = Field(max_length=80)
     relation: str | None = Field(default=None, max_length=32)
     note: str | None = Field(default=None, max_length=500)
+    auto_reply_level: int = Field(default=0, ge=0, le=2)
     accounts: list[AccountIn] = Field(default_factory=list)
 
 
@@ -46,6 +47,7 @@ class UpdateContactRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=80)
     relation: str | None = Field(default=None, max_length=32)
     note: str | None = Field(default=None, max_length=500)
+    auto_reply_level: int | None = Field(default=None, ge=0, le=2)
 
 
 def _serialize(contact: Contact, accounts: list[ContactAccount]) -> dict[str, object]:
@@ -54,6 +56,7 @@ def _serialize(contact: Contact, accounts: list[ContactAccount]) -> dict[str, ob
         "display_name": contact.display_name,
         "relation": contact.relation,
         "note": contact.note,
+        "auto_reply_level": contact.auto_reply_level,
         "created_at": contact.created_at,
         "accounts": [
             {"platform": a.platform, "handle": a.handle} for a in accounts
@@ -121,6 +124,7 @@ def create_contact(
         display_name=name,
         relation=(body.relation or "").strip() or None,
         note=(body.note or "").strip() or None,
+        auto_reply_level=body.auto_reply_level,
     )
     try:
         with session.begin_nested():
@@ -156,6 +160,8 @@ def update_contact(
         contact.relation = body.relation.strip() or None
     if body.note is not None:
         contact.note = body.note.strip() or None
+    if body.auto_reply_level is not None:
+        contact.auto_reply_level = body.auto_reply_level
     try:
         session.commit()
     except IntegrityError:

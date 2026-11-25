@@ -91,6 +91,18 @@ class Settings(BaseSettings):
     tidy_hour: int = 23
     #: Which account to tidy. Unset means every account (single-user default).
     tidy_user_id: int | None = None
+    #: Automatic replying. Off by default: this is the only feature that sends
+    #: messages in the user's name, and a wrong send cannot be recalled. Even
+    #: when on, a contact must separately be set to level 1 (draft) or 2 (send).
+    auto_reply_enabled: bool = False
+    #: Sends allowed per user in any rolling hour; beyond this the reply is
+    #: held as a draft. Counts rows in ``outbound_messages``, so a restart does
+    #: not reset it.
+    auto_reply_hourly_cap: int = 5
+    #: Local-time window in which nothing is sent automatically. start == end
+    #: disables quiet hours; the window may wrap past midnight.
+    auto_reply_quiet_start: int = 22
+    auto_reply_quiet_end: int = 8
     #: IANA timezone the hour and "today" are computed in.
     digest_timezone: str = "Asia/Shanghai"
     #: Telegram chat that receives the digest (the bot token is the gateway's).

@@ -2422,6 +2422,12 @@
     other: "其他",
   };
 
+  var AUTO_REPLY_LABEL = {
+    0: "不自动回复",
+    1: "只出草稿",
+    2: "自动发送",
+  };
+
   function renderContactsView() {
     stopAllTimers();
     $("#app").innerHTML =
@@ -2535,10 +2541,19 @@
           (c.note
             ? '<div class="version-meta"><span>备注：' + esc(c.note) + "</span></div>"
             : "") +
+          '<div class="version-meta"><span' +
+          (c.auto_reply_level >= 2 ? ' class="warn"' : "") +
+          ">自动回复：" +
+          esc(AUTO_REPLY_LABEL[c.auto_reply_level] || c.auto_reply_level) +
+          "</span></div>" +
           '<div class="version-actions">' +
           '<button class="btn small" type="button" data-contact-memories="' +
           c.id +
           '">看他的记忆</button>' +
+          '<button class="btn small" type="button" data-contact-level="' +
+          c.id +
+          '" data-current="' + esc(c.auto_reply_level) +
+          '">改自动回复</button>' +
           '<button class="btn small" type="button" data-contact-rename="' +
           c.id +
           '" data-current="' + esc(c.display_name) +
@@ -2562,6 +2577,11 @@
     box.querySelectorAll("[data-contact-rename]").forEach(function (b) {
       b.addEventListener("click", function () {
         renameContact(Number(b.dataset.contactRename), b.dataset.current);
+      });
+    });
+    box.querySelectorAll("[data-contact-level]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        setAutoReplyLevel(Number(b.dataset.contactLevel), Number(b.dataset.current));
       });
     });
     box.querySelectorAll("[data-contact-delete]").forEach(function (b) {
@@ -2609,6 +2629,36 @@
       loadContacts();
     } catch (err) {
       showBanner("改名失败：" + err.message, "error", false);
+    }
+  }
+
+  async function setAutoReplyLevel(contactId, current) {
+    // Level 2 sends real messages in the user's name, so it gets a warning the
+    // other two do not; a mis-click there is not undoable.
+    const answer = window.prompt(
+      "自动回复级别（0 不自动 / 1 只出草稿 / 2 自动发送）：\n\n" +
+        "2 会以你的身份直接把回复发给对方，发错了收不回来。",
+      String(current || 0)
+    );
+    if (answer === null) return;
+    const level = Number(String(answer).trim());
+    if (![0, 1, 2].includes(level)) {
+      showBanner("级别只能是 0、1 或 2。", "error", false);
+      return;
+    }
+    if (level === 2 && !window.confirm("确定让系统自动回复这个人吗？")) return;
+    try {
+      await api(
+        "/api/contacts/" + contactId + "?user_id=" + encodeURIComponent(state.userId),
+        {
+          method: "PATCH",
+          json: { user_id: Number(state.userId), auto_reply_level: level },
+        }
+      );
+      showBanner("已设为：" + AUTO_REPLY_LABEL[level], "success");
+      loadContacts();
+    } catch (err) {
+      showBanner("设置失败：" + err.message, "error", false);
     }
   }
 
@@ -3251,18 +3301,49 @@
           '<div class="reply"><span class="reply-text">' + esc(c.content) +
           "</span>" +
           (canSend
-            ? '<button class="btn small primary" data-send="' + c.id +
+            ? '<button class="btn small primary" type="button" data-send-candidate="' +
+              c.id +
+              '" data-event="' + c.event_id +
               '" data-text="' + esc(c.content) + '">发送</button>'
             : '<span class="hint">文件来源不支持直接发送，请复制使用</span>') +
           "</div>"
         );
       })
       .join("");
-    $$("[data-send]", holder).forEach(function (btn) {
+    $$("[data-send-candidate]", holder).forEach(function (btn) {
       btn.addEventListener("click", function () {
-        sendReply(btn);
+        sendCandidate(btn);
       });
     });
+  }
+
+  // Sending a candidate goes through the audited endpoint, not the raw
+  // gateway one: that row is what the hourly cap counts and what makes
+  // "who did we write to, and which draft was it" answerable later.
+  async function sendCandidate(btn) {
+    if (!requireUserId()) return;
+    const text = btn.dataset.text;
+    const answer = window.prompt("要发送的内容（可以改）：", text);
+    if (answer === null) return;
+    const finalText = answer.trim();
+    if (!finalText) return;
+    btn.disabled = true;
+    try {
+      await api("/api/events/" + btn.dataset.event + "/replies/send", {
+        method: "POST",
+        json: {
+          user_id: Number(state.userId),
+          candidate_id: Number(btn.dataset.sendCandidate),
+          content: finalText,
+        },
+      });
+      btn.textContent = "已发送";
+      showBanner("已发送：" + finalText, "success", 4000);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "发送";
+      showBanner("发送失败：" + err.message, "error");
+    }
   }
 
   async function sendReply(btn) {

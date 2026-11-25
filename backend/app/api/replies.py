@@ -16,17 +16,28 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import get_session
+from app.models.outbound_message import OutboundMessage
+from app.super_agent.workflows import auto_reply as auto_reply_workflow
 from app.models.event import Event
 from app.models.reply_candidate import ReplyCandidate
 from app.tasks import idempotency
 from app.tasks.create import create_task
 
 router = APIRouter(prefix="/api/events", tags=["replies"])
+
+
+def _platform_for_event(session: Session, event: Event) -> str | None:
+    from app.models.source import DataSource
+
+    source = session.get(DataSource, event.source_id)
+    return source.kind if source is not None else None
 
 
 def _load_live_event(session: Session, event_id: int, user_id: int) -> Event:
@@ -109,3 +120,75 @@ def list_replies(
         }
         for row in rows
     ]
+
+
+class SendReplyRequest(BaseModel):
+    user_id: int
+    candidate_id: int
+    #: Optional rewrite: the operator can edit the text before it goes out.
+    content: str | None = Field(default=None, max_length=4000)
+
+
+@router.post("/{event_id}/replies/send")
+def send_reply(
+    event_id: int,
+    body: SendReplyRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Send one candidate to the person who wrote the event.
+
+    This is the manual counterpart of automatic sending, and it exists because
+    level 1 ("draft") is only useful if sending is one press away. The same
+    ``outbound_messages`` row is written, so the hourly cap and the audit trail
+    cover hand-sent replies too.
+    """
+    auth.ensure_self(body.user_id, request)
+    event = _load_live_event(session, event_id, body.user_id)
+
+    candidate = session.get(ReplyCandidate, body.candidate_id)
+    if candidate is None or candidate.event_id != event.id:
+        raise HTTPException(status_code=404, detail="candidate not found")
+
+    text = (body.content or candidate.content or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="reply text is empty")
+
+    platform = _platform_for_event(session, event)
+    if platform is None:
+        raise HTTPException(
+            status_code=409,
+            detail="this message's source has no gateway to send through",
+        )
+
+    row = OutboundMessage(
+        user_id=event.user_id,
+        contact_id=event.contact_id,
+        event_id=event.id,
+        candidate_id=candidate.id,
+        platform=platform,
+        to_handle=event.sender,
+        content=text,
+        status="sent",
+    )
+    try:
+        auto_reply_workflow._send(platform, event.sender, text)
+    except Exception as exc:
+        row.status = "failed"
+        row.error = str(exc)[:500]
+        session.add(row)
+        session.commit()
+        # The row is the record of the attempt; the caller gets a 502 so the
+        # console can show it without guessing from a bare 200.
+        raise HTTPException(
+            status_code=502, detail=f"send failed: {row.error}"
+        ) from None
+
+    session.add(row)
+    session.commit()
+    return {
+        "outbound_id": row.id,
+        "status": row.status,
+        "platform": platform,
+        "content": text,
+    }
