@@ -2221,6 +2221,16 @@
       "新消息提醒",
       notify.enabled ? "开启 · 免打扰 " + esc(notify.quiet) : "关闭",
     ]);
+    const tasks = status.tasks || {};
+    const failed = Number(tasks.failed_24h || 0);
+    let taskText = failed ? failed + " 条" : "0 条";
+    if (failed && tasks.last_error) {
+      taskText +=
+        ' <span class="event-meta">最近错误：' +
+        esc(String(tasks.last_error).slice(0, 60)) +
+        "</span>";
+    }
+    pairs.push(["24 小时失败任务", taskText]);
     box.innerHTML =
       '<dl class="kv">' +
       pairs
