@@ -73,13 +73,15 @@ def test_the_line_drops_repeated_frame_text():
     assert text.count("门口有个快递") == 1
     assert "收件码 1234" in text
     assert "音频：我到楼下了" in text
-    assert text.startswith("[视频]")
+    # No prefix: the gateway owns it, so both adding it produced
+    # "[视频] [视频] 画面：…" on a real video.
+    assert "[视频]" not in text
 
 
 def test_speech_only_still_composes_a_line():
     from video_core import compose
 
-    assert compose([], "今天加班") == "[视频] 音频：今天加班"
+    assert compose([], "今天加班") == "音频：今天加班"
 
 
 def test_an_oversized_video_is_refused_before_any_work(monkeypatch):
