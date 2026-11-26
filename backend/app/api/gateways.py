@@ -37,6 +37,7 @@ from app.gateways import meta
 from app.imports.text_export import external_id_for
 from app.models.event import Event
 from app.models.source import DataSource
+from app import ocr_text
 from app.auto_reply import queue_if_eligible
 from app.notify import queue_notice
 
@@ -130,9 +131,23 @@ def _transcribe_media(
         if not ocr.is_enabled():
             return None
         image = _download_media(platform, message)
-        text = ocr.recognize(image) if image else None
-        if not text:
+        if not image:
             return None
+        text = ocr.recognize(image)
+        if not ocr_text.is_readable(text or ""):
+            # The engine returns confident marks for a picture of a face or a
+            # curtain; storing those as content poisons everything downstream.
+            # Keep the file, say plainly that nothing was readable.
+            logger.info(
+                "gateway %s: image had no readable text; storing a placeholder",
+                platform,
+            )
+            return (
+                _IMAGE_PREFIX,
+                ocr_text.placeholder(),
+                image,
+                _content_type(message, "image/jpeg"),
+            )
         return (_IMAGE_PREFIX, text, image, _content_type(message, "image/jpeg"))
     if message.kind == "audio":
         if not asr.is_enabled():
