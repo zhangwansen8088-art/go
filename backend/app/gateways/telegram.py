@@ -108,6 +108,12 @@ def parse_update(payload: dict) -> list[InboundMessage]:
             InboundMessage(text="", kind="audio", media_id=voice["file_id"], **common)
         ]
 
+    video = message.get("video") or {}
+    if video.get("file_id"):
+        return [
+            InboundMessage(text="", kind="video", media_id=video["file_id"], **common)
+        ]
+
     photos = message.get("photo") or []
     if isinstance(photos, list) and photos:
         # Telegram sends several sizes; the last one is the largest.

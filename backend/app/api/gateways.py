@@ -49,6 +49,7 @@ _PLATFORMS = ("whatsapp", "facebook", "telegram")
 #: Marks media messages so a reader can tell them from typed text.
 _IMAGE_PREFIX = "[图片] "
 _AUDIO_PREFIX = "[语音] "
+_VIDEO_PREFIX = "[视频] "
 
 
 class SendRequest(BaseModel):
@@ -141,6 +142,29 @@ def _transcribe_media(
         if not text:
             return None
         return (_AUDIO_PREFIX, text, audio, _content_type(message, "audio/ogg"))
+    if message.kind == "video":
+        from app import video
+
+        if not video.is_enabled():
+            return None
+        blob = _download_media(platform, message)
+        if not blob:
+            return None
+        reading = video.read(blob)
+        if reading is None:
+            # The file is worth keeping even when nothing could be read out of
+            # it, so this is not a "skip the message" case: the caller stores
+            # it with a placeholder line instead of derived text.
+            # Kept, but honest about it: the file is stored, the text says the
+            # reading failed rather than leaving a bare prefix that reads like a
+            # successful empty result.
+            return (
+                _VIDEO_PREFIX,
+                "（画面与音频都没能识读出内容）",
+                blob,
+                _content_type(message, "video/mp4"),
+            )
+        return (_VIDEO_PREFIX, reading.text, blob, _content_type(message, "video/mp4"))
     return None
 
 

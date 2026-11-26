@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     #: disables quiet hours; the window may wrap past midnight.
     auto_reply_quiet_start: int = 22
     auto_reply_quiet_end: int = 8
+    #: Video reading sidecar. Unset means videos are stored and described but
+    #: never parsed — frame extraction saturates a small box's cores, so it is
+    #: a separate switch an operator turns on deliberately.
+    video_base_url: str | None = None
     #: IANA timezone the hour and "today" are computed in.
     digest_timezone: str = "Asia/Shanghai"
     #: Telegram chat that receives the digest (the bot token is the gateway's).
