@@ -368,7 +368,17 @@ async def receive_webhook(
                 event.media_size = ref.size
         session.add(event)
         session.flush()
-        _queue_event_analysis(session, event)
+        # A group message is stored but not analysed unless the operator turned
+        # that on: a room is not a person, and the analysis (and any memory it
+        # leads to) would have nobody to belong to.
+        if not event.chat_id or _settings().ingest_group_messages:
+            _queue_event_analysis(session, event)
+        else:
+            logger.info(
+                "gateway %s: group message stored without analysis (chat_id=%s)",
+                platform,
+                event.chat_id,
+            )
         queue_notice(session, event, platform)
         # Reads a level the operator set; queues nothing unless it is >= 1.
         queue_if_eligible(session, event)

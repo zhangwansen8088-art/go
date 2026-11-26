@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     #: means the channels API refuses to store anything, which is the right
     #: default for a deployment that keeps its tokens in .env.
     credential_key: str | None = None
+    #: Whether a group chat message is analysed. Off by default: a room is
+    #: many people, memory scoping is per person, and analysing one costs a
+    #: model call to produce a summary that cannot be filed to anyone. The
+    #: message is still stored so the operator can read it.
+    ingest_group_messages: bool = False
     #: Video reading sidecar. Unset means videos are stored and described but
     #: never parsed — frame extraction saturates a small box's cores, so it is
     #: a separate switch an operator turns on deliberately.
