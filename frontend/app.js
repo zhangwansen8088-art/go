@@ -3738,6 +3738,10 @@
       '<span class="sub" id="chat-poll"></span></div>' +
       '<div id="chat-thread-body"><div class="empty">左侧选一个人开始。</div></div>' +
       '<div class="composer" id="composer" hidden>' +
+      '<div class="row" style="margin-bottom:8px">' +
+      '<div class="field"><label for="composer-asset">附图（可选）</label>' +
+      '<select id="composer-asset"><option value="">不附图</option></select></div>' +
+      "</div>" +
       '<textarea id="composer-text" rows="2" placeholder="自己写一条发过去…"></textarea>' +
       '<button id="composer-send" class="btn primary" type="button">发送</button>' +
       "</div>" +
@@ -3870,6 +3874,7 @@
     if (sub) sub.textContent = state.chat.platform;
     const composer = $("#composer");
     if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
+    if (composer && !composer.hidden) loadComposerAssets();
     // Keep the reader where they were: auto-scroll only on the first paint or
     // when they were already at the bottom.
     const nearBottom =
@@ -4069,20 +4074,60 @@
     }
   }
 
+  async function loadComposerAssets() {
+    const select = $("#composer-asset");
+    if (!select || !requireUserId()) return;
+    let rows;
+    try {
+      rows = await api(
+        "/api/image-assets?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (_) {
+      return; // the composer still works without an image
+    }
+    const usable = rows.filter(function (a) { return a.enabled; });
+    select.innerHTML =
+      '<option value="">不附图</option>' +
+      usable
+        .map(function (a) {
+          return (
+            '<option value="' + a.id + '">' +
+            esc(a.description || "（无描述）") +
+            "</option>"
+          );
+        })
+        .join("");
+  }
+
   async function sendCompose() {
     const box = $("#composer-text");
     if (!box) return;
     const text = box.value.trim();
-    if (!text) return;
+    const assetSelect = $("#composer-asset");
+    const assetId = assetSelect && assetSelect.value ? Number(assetSelect.value) : null;
+    // Text may be empty when an image is the whole reply.
+    if (!text && assetId === null) return;
+
     const button = $("#composer-send");
     if (button) button.disabled = true;
     try {
+      const payload = {
+        to: state.chat.key,
+        text: text,
+        user_id: Number(state.userId),
+      };
+      if (assetId !== null) payload.asset_id = assetId;
       await api("/api/gateways/" + state.chat.platform + "/send", {
         method: "POST",
-        json: { to: state.chat.key, text: text },
+        json: payload,
       });
       box.value = "";
-      showBanner("已发送：" + text, "success", 4000);
+      if (assetSelect) assetSelect.value = "";
+      showBanner(
+        assetId !== null ? "已发送图片" : "已发送：" + text,
+        "success",
+        4000
+      );
     } catch (err) {
       showBanner("发送失败：" + err.message, "error");
     } finally {

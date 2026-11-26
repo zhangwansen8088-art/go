@@ -375,3 +375,53 @@ def test_a_model_failure_does_not_fail_the_reply(monkeypatch):
 
     with SessionLocal() as session:
         assert image_library.choose_for_reply(session, user_id, "发我发票") is None
+
+
+def test_an_image_with_no_text_is_a_valid_reply(client, tg_gateway, monkeypatch):
+    """The picture can be the whole reply; requiring text would force the user
+    to type something meaningless as a caption."""
+    from app import media_store
+    from app.gateways import telegram
+
+    user_id = _user()
+    _source(user_id)
+    asset = _entry(user_id, "位置图")
+    monkeypatch.setattr(media_store, "fetch_media", lambda b, k: b"\xff\xd8img")
+    calls = []
+    monkeypatch.setattr(
+        telegram,
+        "send_photo",
+        lambda to, image, caption="": calls.append((to, caption)) or {},
+    )
+
+    response = client.post(
+        f"/api/gateways/telegram/send?user_id={user_id}",
+        json={"to": "123", "asset_id": asset, "user_id": user_id},
+    )
+
+    assert response.status_code == 200
+    assert calls == [("123", "")]
+
+
+def test_a_disabled_asset_is_still_sendable_by_hand(client, tg_gateway, monkeypatch):
+    """Disabling means "the assistant stops choosing it", not "the operator may
+    no longer send it" — the manual path is the operator's own decision."""
+    from app import media_store
+    from app.gateways import telegram
+
+    user_id = _user()
+    _source(user_id)
+    asset = _entry(user_id, "旧价目表", enabled=False)
+    monkeypatch.setattr(media_store, "fetch_media", lambda b, k: b"\xff\xd8img")
+    sent = []
+    monkeypatch.setattr(
+        telegram, "send_photo", lambda to, image, caption="": sent.append(to) or {}
+    )
+
+    response = client.post(
+        f"/api/gateways/telegram/send?user_id={user_id}",
+        json={"to": "123", "asset_id": asset, "user_id": user_id},
+    )
+
+    assert response.status_code == 200
+    assert sent == ["123"]
