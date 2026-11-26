@@ -55,7 +55,14 @@ _VIDEO_PREFIX = "[视频] "
 
 class SendRequest(BaseModel):
     to: str
-    text: str
+    text: str = ""
+    #: A library image to attach. The text becomes its caption, and may be
+    #: empty when the picture is the whole reply.
+    asset_id: int | None = None
+    #: Whose library the image must come from. Explicit rather than inferred
+    #: from the platform's configured account: the two can disagree, and an
+    #: image from the wrong account is not a thing to guess about.
+    user_id: int | None = None
 
 
 def _settings():
@@ -378,15 +385,47 @@ async def receive_webhook(
 
 
 @router.post("/{platform}/send")
-def send_message(platform: str, body: SendRequest) -> dict[str, object]:
-    """Send one text message back to the platform."""
-    _platform(platform)
+def send_message(
+    platform: str,
+    body: SendRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Send one message back to the platform: text, or a library image with
+    the text as its caption."""
+    guard_conf = _platform(platform)
     text = body.text.strip()
     to = body.to.strip()
-    if not text or not to:
-        raise HTTPException(status_code=422, detail="to and text must not be empty")
+    if not to or (not text and body.asset_id is None):
+        raise HTTPException(
+            status_code=422,
+            detail="to is required, and so is either text or an image",
+        )
+    image: bytes | None = None
+    if body.asset_id is not None:
+        from app import image_library, media_store
+        from app.models.image_asset import ImageAsset
+
+        # Ownership is checked against the named account, never trusted from
+        # the id alone: an asset id is an integer and integers are guessable.
+        owner_id = body.user_id if body.user_id is not None else guard_conf["user_id"]
+        asset = session.get(ImageAsset, body.asset_id)
+        if asset is None or asset.user_id != owner_id:
+            raise HTTPException(status_code=404, detail="image not found")
+        image = media_store.fetch_media(asset.media_bucket, asset.media_key)
+        if image is None:
+            raise HTTPException(status_code=404, detail="image file is not available")
+
     try:
-        if platform == "whatsapp":
+        if image is not None:
+            if platform == "telegram":
+                from app.gateways import telegram
+
+                result = telegram.send_photo(to, image, text)
+            elif platform == "whatsapp":
+                result = meta.send_whatsapp_photo(to, image, text)
+            else:
+                result = meta.send_messenger_photo(to, image, text)
+        elif platform == "whatsapp":
             result = meta.send_whatsapp(to, text)
         elif platform == "telegram":
             from app.gateways import telegram

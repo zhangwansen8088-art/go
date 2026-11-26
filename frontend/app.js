@@ -292,6 +292,10 @@
       renderContactsView();
       return;
     }
+    if (state.view === "assets") {
+      renderAssetsView();
+      return;
+    }
     if (state.view === "evaluation") {
       renderEvaluationView();
       return;
@@ -799,6 +803,167 @@
       "<dt>要求重生成</dt><dd>" + esc(m.regenerated) + " 次（不计入比率）</dd>" +
       "</dl>" +
       '<p class="hint">修改率高通常说明「语气对了但话不对」，是要调提示词，不是换模型。</p>';
+  }
+
+
+  /* ---------- image library view ---------- */
+
+  function renderAssetsView() {
+    stopAllTimers();
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>图库</h2>' +
+      '<span class="sub">只有你上传并写清描述的图，AI 才可能发出去</span>' +
+      '<button id="assets-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">消息明确要图（要链接、要单号、要流程）且这里有对得上的图时，' +
+      "AI 才可能附图。描述写清楚它是什么，模型靠它判断。</p>" +
+      '<div class="row">' +
+      '<div class="field"><label for="asset-desc">描述（必填）</label>' +
+      '<input id="asset-desc" type="text" placeholder="例如 发货单模板 / 退款流程图" /></div>' +
+      '<div class="field"><label for="asset-file">图片（JPG/PNG/WebP，≤10MB）</label>' +
+      '<input id="asset-file" type="file" accept="image/jpeg,image/png,image/webp" /></div>' +
+      '<button id="asset-upload" class="btn primary" type="button">上传</button>' +
+      '<span id="asset-msg" class="msg"></span>' +
+      "</div></section>" +
+      '<section class="panel"><div id="assets-body"><div class="empty">加载中…</div></div></section>';
+
+    $("#assets-refresh").addEventListener("click", loadAssets);
+    $("#asset-upload").addEventListener("click", uploadAsset);
+    loadAssets();
+  }
+
+  async function uploadAsset() {
+    if (!requireUserId()) return;
+    const desc = $("#asset-desc").value.trim();
+    const fileInput = $("#asset-file");
+    if (!desc) {
+      setMsg("asset-msg", "描述不能为空。", "error");
+      return;
+    }
+    if (!fileInput.files.length) {
+      setMsg("asset-msg", "请选择一张图片。", "error");
+      return;
+    }
+    const form = new FormData();
+    form.append("user_id", state.userId);
+    form.append("description", desc);
+    form.append("file", fileInput.files[0]);
+
+    const button = $("#asset-upload");
+    button.disabled = true;
+    try {
+      await api("/api/image-assets", { method: "POST", form: form });
+      setMsg("asset-msg", "已上传。", "success");
+      $("#asset-desc").value = "";
+      fileInput.value = "";
+      loadAssets();
+    } catch (err) {
+      setMsg("asset-msg", "上传失败：" + err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function loadAssets() {
+    if (!requireUserId()) return;
+    const box = $("#assets-body");
+    if (!box) return;
+    let rows;
+    try {
+      rows = await api(
+        "/api/image-assets?user_id=" + encodeURIComponent(state.userId)
+      );
+    } catch (err) {
+      box.innerHTML = '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    if (!rows.length) {
+      box.innerHTML = '<div class="empty">图库是空的。上传一张，AI 才有图可选。</div>';
+      return;
+    }
+    box.innerHTML =
+      '<div class="asset-grid">' +
+      rows
+        .map(function (a) {
+          const src =
+            a.url + "?user_id=" + encodeURIComponent(state.userId);
+          return (
+            '<div class="asset-card">' +
+            '<img class="asset-thumb" loading="lazy" src="' + src +
+            '" alt="' + esc(a.description || "未描述") + '" />' +
+            '<div class="asset-desc">' + esc(a.description || "（无描述，不会被选中）") + "</div>" +
+            '<div class="asset-actions">' +
+            (a.enabled ? "" :
+              '<span class="badge">已停用</span>') +
+            '<button class="btn small" type="button" data-asset-edit="' + a.id +
+            '" data-desc="' + esc(a.description || "") + '">改描述</button>' +
+            '<button class="btn small" type="button" data-asset-toggle="' + a.id +
+            '" data-enabled="' + (a.enabled ? "1" : "0") + '">' +
+            (a.enabled ? "停用" : "启用") + "</button>" +
+            '<button class="btn small danger" type="button" data-asset-del="' + a.id +
+            '">删除</button>' +
+            "</div></div>"
+          );
+        })
+        .join("") +
+      "</div>";
+
+    box.querySelectorAll("[data-asset-edit]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        editAsset(Number(b.dataset.assetEdit), b.dataset.desc);
+      });
+    });
+    box.querySelectorAll("[data-asset-toggle]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        toggleAsset(Number(b.dataset.assetToggle), b.dataset.enabled !== "1");
+      });
+    });
+    box.querySelectorAll("[data-asset-del]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        deleteAsset(Number(b.dataset.assetDel));
+      });
+    });
+  }
+
+  async function editAsset(id, current) {
+    const next = window.prompt("新的描述（写清楚这张图是什么）：", current || "");
+    if (next === null) return;
+    const desc = next.trim();
+    if (!desc) return;
+    try {
+      await api("/api/image-assets/" + id, {
+        method: "PATCH",
+        json: { user_id: Number(state.userId), description: desc },
+      });
+      loadAssets();
+    } catch (err) {
+      showBanner("修改失败：" + err.message, "error", false);
+    }
+  }
+
+  async function toggleAsset(id, enabled) {
+    try {
+      await api("/api/image-assets/" + id, {
+        method: "PATCH",
+        json: { user_id: Number(state.userId), enabled: enabled },
+      });
+      loadAssets();
+    } catch (err) {
+      showBanner("操作失败：" + err.message, "error", false);
+    }
+  }
+
+  async function deleteAsset(id) {
+    if (!window.confirm("删除这张图？删掉后 AI 就不会再发它。")) return;
+    try {
+      await api(
+        "/api/image-assets/" + id + "?user_id=" + encodeURIComponent(state.userId),
+        { method: "DELETE" }
+      );
+      loadAssets();
+    } catch (err) {
+      showBanner("删除失败：" + err.message, "error", false);
+    }
   }
 
   /* ---------- events view ---------- */

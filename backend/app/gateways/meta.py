@@ -254,6 +254,93 @@ def send_whatsapp(to: str, text: str) -> dict:
     )
 
 
+def _upload_whatsapp_media(image: bytes, mime: str, token: str) -> str | None:
+    """Upload bytes to WhatsApp and return the media id.
+
+    The Cloud API has no "attach bytes to a message" call: an image must be
+    uploaded first and referenced by id. Returns ``None`` on failure so the
+    caller can fall back to text rather than losing the whole reply.
+    """
+    settings = _settings()
+    try:
+        response = httpx.post(
+            f"{GRAPH_BASE}/{settings.whatsapp_phone_number_id}/media",
+            headers={"Authorization": f"Bearer {token}"},
+            data={"messaging_product": "whatsapp", "type": mime},
+            files={"file": ("image", image, mime)},
+            timeout=60.0,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("whatsapp media upload failed: %s", exc)
+        return None
+    if response.status_code >= 400:
+        logger.warning(
+            "whatsapp media upload returned %s: %s",
+            response.status_code,
+            response.text[:200],
+        )
+        return None
+    media_id = (response.json() or {}).get("id")
+    return str(media_id) if media_id else None
+
+
+def send_whatsapp_photo(to: str, image: bytes, caption: str = "") -> dict:
+    """Send one image through WhatsApp, with an optional caption.
+
+    Outside the 24-hour window this fails with 131047 exactly like text does;
+    the caller sees a RuntimeError and can tell the user why.
+    """
+    settings = _settings()
+    token = settings.whatsapp_access_token or ""
+    media_id = _upload_whatsapp_media(image, "image/jpeg", token)
+    if media_id is None:
+        raise RuntimeError("whatsapp media upload did not return an id")
+
+    payload: dict = {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": to,
+        "type": "image",
+        "image": {"id": media_id},
+    }
+    if caption:
+        payload["image"]["caption"] = caption[:1024]
+    return _post_graph(
+        f"{settings.whatsapp_phone_number_id}/messages", payload, token
+    )
+
+
+def send_messenger_photo(to: str, image: bytes, caption: str = "") -> dict:
+    """Send one image through Messenger.
+
+    Unlike WhatsApp there is no media-id exchange: the attachment is uploaded
+    as multipart alongside the recipient.
+    """
+    settings = _settings()
+    token = settings.facebook_page_access_token or ""
+    data = {"recipient": json.dumps({"id": to})}
+    if caption:
+        data["message"] = json.dumps({"text": caption[:2000]})
+    try:
+        response = httpx.post(
+            f"{GRAPH_BASE}/me/messages",
+            params={"access_token": token},
+            data=data,
+            files={"filedata": ("image.jpg", image, "image/jpeg")},
+            timeout=60.0,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"graph api unreachable: {exc}") from exc
+    if response.status_code >= 400:
+        logger.warning(
+            "graph api send image returned %s: %s",
+            response.status_code,
+            response.text[:200],
+        )
+        raise RuntimeError(f"graph api returned {response.status_code}")
+    return response.json()
+
+
 def send_messenger(to: str, text: str) -> dict:
     return _post_graph(
         "me/messages",

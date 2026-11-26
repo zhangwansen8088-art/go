@@ -24,6 +24,7 @@ from app.api.auth import router as auth_router
 from app.api.channels import router as channels_router
 from app.api.models_api import router as models_router
 from app.api.evaluation import router as evaluation_router
+from app.api.image_assets import router as image_assets_router
 from app.api.contacts import router as contacts_router
 from app.api.conversations import router as conversations_router
 from app.api.data_sources import router as data_sources_router
@@ -213,6 +214,7 @@ def create_app() -> FastAPI:
     app.include_router(channels_router)
     app.include_router(models_router)
     app.include_router(evaluation_router)
+    app.include_router(image_assets_router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

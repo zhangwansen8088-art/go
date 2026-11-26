@@ -1182,3 +1182,40 @@ body {
 audio.event-media {
   width: 100%;
 }
+
+/* Library of images the assistant may send. A grid so the operator can see
+   what is in it at a glance — checking the picture is faster than reading the
+   description. */
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 14px;
+}
+
+.asset-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.asset-thumb {
+  display: block;
+  width: 100%;
+  height: 130px;
+  object-fit: cover;
+  background: var(--bg);
+}
+
+.asset-desc {
+  padding: 8px 10px 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.asset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 10px;
+}

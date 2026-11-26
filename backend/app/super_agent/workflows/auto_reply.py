@@ -80,22 +80,33 @@ def _zone() -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
-def _send(platform: str, to_handle: str, text: str) -> dict:
+def _send(
+    platform: str, to_handle: str, text: str, image: bytes | None = None
+) -> dict:
     """Send through the platform's gateway; raises on failure.
 
     A module-level indirection so tests can capture sends without a network.
+    When ``image`` is given the text becomes its caption; Messenger has no
+    image-with-caption form that this deployment relies on, so it is sent as
+    the caption only when the image path is used there too.
     """
     if platform == "telegram":
         from app.gateways import telegram
 
+        if image is not None:
+            return telegram.send_photo(to_handle, image, text)
         return telegram.send_text(to_handle, text)
     if platform == "whatsapp":
         from app.gateways import meta
 
+        if image is not None:
+            return meta.send_whatsapp_photo(to_handle, image, text)
         return meta.send_whatsapp(to_handle, text)
     if platform == "facebook":
         from app.gateways import meta
 
+        if image is not None:
+            return meta.send_messenger_photo(to_handle, image, text)
         return meta.send_messenger(to_handle, text)
     raise RuntimeError(f"no sender for platform {platform!r}")
 
@@ -228,6 +239,30 @@ def run(session: Session, task: Task) -> AutoReplyResult:
     if not text:
         return done(False, "empty candidate", candidate_ids=candidate_ids)
 
+    # An image the operator uploaded may be attached when the message asks for
+    # one. The library is a whitelist: only described, enabled entries are
+    # candidates, and a chooser that fails leaves the text reply intact.
+    image: bytes | None = None
+    image_note = ""
+    try:
+        from app import image_library, media_store
+
+        asset = image_library.choose_for_reply(
+            session, user_id, event.content or text
+        )
+        if asset is not None:
+            image = media_store.fetch_media(asset.media_bucket, asset.media_key)
+            if image is None:
+                image_note = " (image unreadable, sent text only)"
+    except Exception:
+        logger.warning(
+            "auto reply image step failed event_id=%s; sending text only",
+            event_id,
+            exc_info=True,
+        )
+        image = None
+        image_note = " (image step failed, sent text only)"
+
     row = OutboundMessage(
         user_id=user_id,
         contact_id=event.contact_id,
@@ -239,7 +274,7 @@ def run(session: Session, task: Task) -> AutoReplyResult:
         status="sent",
     )
     try:
-        _send(platform, event.sender, text)
+        _send(platform, event.sender, text, image)
     except Exception as exc:  # provider errors are data, not task failures
         row.status = "failed"
         # Provider text only: the message body is already in ``content``.

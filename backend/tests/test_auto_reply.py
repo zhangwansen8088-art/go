@@ -140,7 +140,9 @@ def _capture_sends(monkeypatch) -> list[tuple[str, str]]:
 
     sent: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        auto_reply, "_send", lambda platform, to, text: sent.append((to, text))
+        auto_reply,
+        "_send",
+        lambda platform, to, text, image=None: sent.append((to, text)),
     )
     return sent
 
@@ -354,7 +356,7 @@ def test_a_failed_send_is_recorded_and_not_retried(base_settings, daytime, monke
 
     calls = []
 
-    def boom(platform, to, text):
+    def boom(platform, to, text, image=None):
         calls.append(1)
         raise RuntimeError("telegram sendMessage returned 400")
 
@@ -413,3 +415,26 @@ def test_queue_creates_one_task_per_event(base_settings):
     assert second is not None and second.id == first_id
     with SessionLocal() as session:
         assert session.query(Task).filter(Task.task_type == "auto_reply").count() == 1
+
+
+def test_a_failed_image_choice_still_sends_the_text(base_settings, daytime, monkeypatch):
+    """An image is an extra. A chooser that blows up must not lose the reply —
+    the whole message going unsent because a picture search failed is a far
+    worse outcome than an image-less reply."""
+    from app import image_library
+
+    user_id = _user()
+    contact = _contact(user_id, "小王", 2)
+    event_id = _event(user_id, contact)
+    _stub_model(monkeypatch)
+    sent = _capture_sends(monkeypatch)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("chooser exploded")
+
+    monkeypatch.setattr(image_library, "choose_for_reply", boom)
+
+    result = _run(_task(user_id, event_id))
+
+    assert result.sent is True
+    assert len(sent) == 1

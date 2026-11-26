@@ -150,6 +150,49 @@ def fetch_file(file_id: str) -> bytes | None:
     return blob.content
 
 
+def send_photo(chat_id: str, image: bytes, caption: str = "") -> dict:
+    """Send one image, optionally with a caption.
+
+    ``multipart/form-data`` rather than a URL: the bytes are already in object
+    storage on this machine, and uploading them to Telegram is one request
+    instead of "make the file publicly reachable, then hope".
+    """
+    files = {"photo": ("image.jpg", image, "image/jpeg")}
+    data = {"chat_id": chat_id}
+    if caption:
+        data["caption"] = caption[:1024]
+    response = httpx.post(
+        _api_url("sendPhoto"), data=data, files=files, timeout=60.0
+    )
+    if response.status_code >= 400:
+        logger.warning(
+            "telegram sendPhoto returned %s: %s",
+            response.status_code,
+            response.text[:200],
+        )
+        raise RuntimeError(f"telegram sendPhoto returned {response.status_code}")
+    return response.json()
+
+
+def send_voice(chat_id: str, audio: bytes, caption: str = "") -> dict:
+    """Send one voice note. Telegram requires OGG/OPUS for the voice bubble."""
+    files = {"voice": ("voice.ogg", audio, "audio/ogg")}
+    data = {"chat_id": chat_id}
+    if caption:
+        data["caption"] = caption[:1024]
+    response = httpx.post(
+        _api_url("sendVoice"), data=data, files=files, timeout=60.0
+    )
+    if response.status_code >= 400:
+        logger.warning(
+            "telegram sendVoice returned %s: %s",
+            response.status_code,
+            response.text[:200],
+        )
+        raise RuntimeError(f"telegram sendVoice returned {response.status_code}")
+    return response.json()
+
+
 def send_text(chat_id: str, text: str) -> dict:
     response = httpx.post(
         _api_url("sendMessage"),

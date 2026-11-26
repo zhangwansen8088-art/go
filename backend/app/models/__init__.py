@@ -42,3 +42,4 @@ from app.models.outbound_message import OutboundMessage  # noqa: E402,F401
 from app.models.login_attempt import LoginAttempt  # noqa: E402,F401
 from app.models.channel_config import ChannelConfig  # noqa: E402,F401
 from app.models.model_config import ModelConfig  # noqa: E402,F401
+from app.models.image_asset import ImageAsset  # noqa: E402,F401
