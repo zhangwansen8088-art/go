@@ -153,7 +153,7 @@ def _make_task(session, event: Event) -> SimpleNamespace:
 def fake_gateway(monkeypatch):
     calls = []
 
-    def fake(system: str, user: str):
+    def fake(system: str, user: str, **kwargs):
         calls.append((system, user))
         return model_gateway.ModelResult(
             content=json.dumps(["候选一", "候选二"]),

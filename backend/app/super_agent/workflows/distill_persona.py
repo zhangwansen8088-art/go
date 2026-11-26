@@ -89,12 +89,19 @@ class LLMClient(Protocol):
 
 
 class GatewayLLMClient:
-    """Adapt :mod:`app.model_gateway` to mem-persona's ``LLMClient``."""
+    """Adapt :mod:`app.model_gateway` to mem-persona's ``LLMClient``.
+
+    Carries the account whose material is being distilled, so the call uses
+    that account's own model when it has configured one.
+    """
+
+    def __init__(self, user_id: int | None = None) -> None:
+        self._user_id = user_id
 
     def complete(self, system: str, user: str) -> str:
         from app import model_gateway
 
-        return model_gateway.generate(system, user).content
+        return model_gateway.generate(system, user, user_id=self._user_id).content
 
 
 @dataclass(frozen=True)
@@ -426,7 +433,7 @@ def run_distill(
     the task's own orphaned ``building`` row and to heartbeat the task lease
     before every model call; direct callers (tests) may omit it.
     """
-    gateway = GatewayLLMClient() if gateway is None else gateway
+    gateway = GatewayLLMClient(user_id) if gateway is None else gateway
     task_id = None if task is None else task.id
 
     # 1. Load and copy the material, then end the read transaction.

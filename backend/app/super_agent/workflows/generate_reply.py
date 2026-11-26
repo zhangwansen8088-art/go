@@ -743,6 +743,7 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
         result = model_gateway.generate(
             build_system_prompt(persona_block, memory_section),
             build_user_prompt(event, analysis),
+            user_id=event.user_id,
         )
     candidates = parse_candidates(result.content)
     # The prompt asks the model to avoid commitments; this is what enforces it.

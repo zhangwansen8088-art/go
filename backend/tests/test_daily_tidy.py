@@ -111,7 +111,7 @@ def _stub_model(monkeypatch, replies: list[str]):
             self.input_tokens = 0
             self.output_tokens = 0
 
-    def fake(system, user):
+    def fake(system, user, **kwargs):
         return _Result(queue.pop(0) if queue else '{"candidates": []}')
 
     monkeypatch.setattr(daily_tidy.model_gateway, "generate", fake)
@@ -221,7 +221,7 @@ def test_a_quiet_day_creates_nothing_and_does_not_call_the_model(settings_on, mo
     user_id = _user()
     called = []
     monkeypatch.setattr(
-        daily_tidy.model_gateway, "generate", lambda s, u: called.append(1)
+        daily_tidy.model_gateway, "generate", lambda s, u, **kw: called.append(1)
     )
 
     with SessionLocal() as session:
