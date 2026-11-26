@@ -134,6 +134,17 @@ def parse_whatsapp(payload: dict) -> list[InboundMessage]:
                             )
                         )
                     continue
+                if message.get("type") == "video":
+                    media_id = str(
+                        (message.get("video") or {}).get("id") or ""
+                    ).strip()
+                    if media_id:
+                        found.append(
+                            InboundMessage(
+                                text="", kind="video", media_id=media_id, **common
+                            )
+                        )
+                    continue
                 if message.get("type") in ("voice", "audio"):
                     payload = message.get("voice") or message.get("audio") or {}
                     media_id = str(payload.get("id") or "").strip()
@@ -178,7 +189,7 @@ def parse_messenger(payload: dict) -> list[InboundMessage]:
                 platform_message_id=str(message.get("mid") or ""),
             )
             if not text:
-                for kind in ("image", "audio"):
+                for kind in ("image", "audio", "video"):
                     media_url = _attachment_url(message, kind)
                     if media_url:
                         found.append(

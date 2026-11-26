@@ -84,6 +84,9 @@ services:
     environment:
       OCR_BASE_URL: http://ocr:8790
       ASR_BASE_URL: http://asr:8791
+      # Video reading. Blank (the default) stores the file and writes a
+      # placeholder line; set it to read frames and the audio track.
+      VIDEO_BASE_URL: ${VIDEO_BASE_URL:-}
       # Object storage for media originals. The URL is the compose service
       # name; without the MEDIA_* values media stays text-only, as before.
       MEDIA_ENDPOINT: http://minio:9000
@@ -141,6 +144,21 @@ services:
     image: super-agent-asr:prod
     # faster-whisper small int8: ~250 MB weights plus runtime headroom.
     mem_limit: 1400m
+    restart: unless-stopped
+
+  video:
+    build:
+      context: deploy/sidecars
+      dockerfile: video.Dockerfile
+    image: super-agent-video:prod
+    environment:
+      # The engine it delegates to, by compose service name. Both are optional:
+      # without OCR a video contributes its audio only, and vice versa.
+      OCR_BASE_URL: http://ocr:8790
+      ASR_BASE_URL: http://asr:8791
+    # ffmpeg seeking is CPU-bound, not memory-hungry: one 320x240 decode at a
+    # time needs little, and the cap keeps a burst from squeezing the ASR model.
+    mem_limit: 700m
     restart: unless-stopped
 
 volumes:
