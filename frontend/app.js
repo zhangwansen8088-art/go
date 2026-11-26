@@ -700,6 +700,34 @@
     }
   }
 
+
+  // The original file, when the message had one. A photo whose OCR found
+  // nothing is still worth looking at, which is why this renders off
+  // ``has_media`` rather than off whether any text came out.
+  function mediaHtml(event, opts) {
+    if (!event.has_media) return "";
+    const src =
+      "/api/events/" + event.id + "/media?user_id=" +
+      encodeURIComponent(state.userId);
+    const type = event.media_type || "";
+    if (type.indexOf("video/") === 0) {
+      return '<video class="event-media" controls preload="metadata" src="' +
+        src + '"></video>';
+    }
+    if (type.indexOf("audio/") === 0) {
+      return '<audio class="event-media" controls preload="metadata" src="' +
+        src + '"></audio>';
+    }
+    if (type.indexOf("image/") === 0) {
+      const small = opts && opts.small;
+      return '<a href="' + src + '" target="_blank" rel="noopener">' +
+        '<img class="event-media' + (small ? " small" : "") +
+        '" loading="lazy" src="' + src + '" alt="图片消息" /></a>';
+    }
+    return '<a class="btn small" href="' + src + '" target="_blank" rel="noopener">' +
+      "查看原文件</a>";
+  }
+
   /* ---------- events view ---------- */
 
   function renderEventsView() {
@@ -1497,7 +1525,8 @@
       "</dl>" +
       '<div class="message-box" style="margin-top:10px">' +
       esc(event.content) +
-      "</div>";
+      "</div>" +
+      mediaHtml(event) + "";
 
     renderAnalysis(event);
     renderGenerateArea(event);
@@ -3674,7 +3703,8 @@
     return (
       '<div class="msg-row">' +
       speaker +
-      '<div class="bubble">' + esc(ev.content) + "</div>" +
+      '<div class="bubble">' + esc(ev.content) +
+      mediaHtml(ev, { small: true }) + "</div>" +
       '<div class="msg-meta">' + esc(fmtTime(ev.happened_at)) +
       ' · <span class="msg-status">' + esc(ev.status) + "</span>" +
       (ready
