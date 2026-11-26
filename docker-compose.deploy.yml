@@ -48,7 +48,10 @@ services:
       MINIO_ROOT_PASSWORD: ${MEDIA_SECRET_KEY:?set MEDIA_SECRET_KEY in .env}
       MINIO_DEFAULT_BUCKETS: ${MEDIA_BUCKET:-super-agent-media}
     volumes:
-      - mediadata:/data
+      # Bitnami's image keeps its data in /bitnami/minio/data, not /data.
+      # Mounting /data silently left every object in the container's anonymous
+      # volume, invisible to the hourly backup and lost on a container rebuild.
+      - mediadata:/bitnami/minio/data
     ports:
       - "127.0.0.1:9001:9001"   # console, loopback only
     mem_limit: 384m
