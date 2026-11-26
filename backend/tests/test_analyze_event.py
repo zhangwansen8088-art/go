@@ -111,7 +111,7 @@ def _release(session, task_id):
 def fake_gateway(monkeypatch):
     calls = []
 
-    def fake(system: str, user: str):
+    def fake(system: str, user: str, **kwargs):
         calls.append((system, user))
         return _ok_result()
 
@@ -177,7 +177,7 @@ def test_claim_moves_event_to_analyzing_before_the_model_call(
 
     seen = []
 
-    def fake(system, user):
+    def fake(system, user, **kwargs):
         seen.append(
             session.execute(
                 select(Event.status).where(Event.id == event.id)
@@ -211,7 +211,7 @@ def test_duplicate_delivery_writes_exactly_one_analysis_row(
 
     summaries = iter(["first delivery", "second delivery"])
 
-    def fake(system, user):
+    def fake(system, user, **kwargs):
         return _ok_result(summary=next(summaries))
 
     monkeypatch.setattr(model_gateway, "generate", fake)
@@ -248,7 +248,7 @@ def test_retrying_event_stays_analyzing_then_becomes_ready(
 
     calls = {"n": 0}
 
-    def flaky(system, user):
+    def flaky(system, user, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             raise model_gateway.GatewayError("upstream 503")
@@ -285,7 +285,7 @@ def test_exhausted_retries_mark_event_analysis_failed(
     task_id, event_id = task.id, event.id
     session.commit()
 
-    def always_fails(system, user):
+    def always_fails(system, user, **kwargs):
         raise model_gateway.EmptyCompletion("model returned empty content")
 
     monkeypatch.setattr(model_gateway, "generate", always_fails)
@@ -321,7 +321,7 @@ def test_permanent_error_fails_on_the_first_attempt(
     task_id, event_id = task.id, event.id
     session.commit()
 
-    def rejected(system, user):
+    def rejected(system, user, **kwargs):
         raise model_gateway.PermanentTaskError("bad payload", status_code=422)
 
     monkeypatch.setattr(model_gateway, "generate", rejected)
@@ -342,7 +342,7 @@ def test_malformed_model_output_is_permanent(alembic_runner, session, monkeypatc
     task_id = task.id
     session.commit()
 
-    def not_json(system, user):
+    def not_json(system, user, **kwargs):
         return model_gateway.ModelResult(
             content="I cannot do that.",
             provider="fake",
@@ -379,7 +379,7 @@ def test_rate_limit_does_not_consume_attempts_or_fail_the_task(
     task_id, event_id = task.id, event.id
     session.commit()
 
-    def limited(system, user):
+    def limited(system, user, **kwargs):
         raise model_gateway.RateLimited(90)
 
     monkeypatch.setattr(model_gateway, "generate", limited)
@@ -406,7 +406,7 @@ def test_rate_limit_does_not_consume_attempts_or_fail_the_task(
     assert session.execute(select(EventAnalysis)).first() is None
 
     # The untouched budget is visible: the next claim is attempt 1.
-    monkeypatch.setattr(model_gateway, "generate", lambda system, user: _ok_result())
+    monkeypatch.setattr(model_gateway, "generate", lambda system, user, **kw: _ok_result())
     _release(session, task_id)
     assert worker.process_one(session, "w1") is True
 
@@ -446,7 +446,7 @@ def test_unusable_retry_after_still_parks_the_task(
     task_id = task.id
     session.commit()
 
-    def raises(system, user):
+    def raises(system, user, **kwargs):
         raise exc
 
     monkeypatch.setattr(model_gateway, "generate", raises)
@@ -478,7 +478,7 @@ def test_repeated_rate_limits_never_spend_the_retry_budget(
     task_id, event_id = task.id, event.id
     session.commit()
 
-    def limited(system, user):
+    def limited(system, user, **kwargs):
         raise model_gateway.RateLimited(45)
 
     monkeypatch.setattr(model_gateway, "generate", limited)
@@ -491,7 +491,7 @@ def test_repeated_rate_limits_never_spend_the_retry_budget(
         _release(session, task_id)
 
     # The provider recovers: the first real attempt succeeds.
-    monkeypatch.setattr(model_gateway, "generate", lambda system, user: _ok_result())
+    monkeypatch.setattr(model_gateway, "generate", lambda system, user, **kw: _ok_result())
     assert worker.process_one(session, "w1") is True
     row = _fresh(session, Task, task_id)
     assert row.status == "succeeded"

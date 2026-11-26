@@ -163,7 +163,7 @@ def fake_gateway(monkeypatch):
     """The model proposes one memory and cites no extra events."""
     calls = []
 
-    def fake(system: str, user: str):
+    def fake(system: str, user: str, **kwargs):
         calls.append((system, user))
         return _result({"memory": "用户爱吃甜食", "source_event_ids": []})
 
@@ -408,7 +408,7 @@ def test_workflow_null_memory_stores_nothing(alembic_runner, session, monkeypatc
     session.commit()
 
     monkeypatch.setattr(
-        model_gateway, "generate", lambda system, user: _result({"memory": None})
+        model_gateway, "generate", lambda system, user, **kw: _result({"memory": None})
     )
 
     outcome = orchestrator.run(session, task)
@@ -473,7 +473,7 @@ def test_empty_model_answer_means_nothing_to_remember(
     task = _make_task(session, feedback)
     session.commit()
 
-    def empty(system, user):
+    def empty(system, user, **kwargs):
         raise model_gateway.EmptyCompletion("empty content")
 
     monkeypatch.setattr(model_gateway, "generate", empty)
@@ -569,7 +569,7 @@ def test_workflow_drops_source_events_of_another_user(
     monkeypatch.setattr(
         model_gateway,
         "generate",
-        lambda system, user: _result(
+        lambda system, user, **kw: _result(
             {
                 "memory": "用户周末喜欢爬山",
                 "source_event_ids": [owned_event.id, foreign_event.id, 999999],
@@ -598,7 +598,7 @@ def test_workflow_drops_soft_deleted_source_events(
     monkeypatch.setattr(
         model_gateway,
         "generate",
-        lambda system, user: _result(
+        lambda system, user, **kw: _result(
             {"memory": "用户周末喜欢爬山", "source_event_ids": [deleted_event.id]}
         ),
     )
@@ -700,7 +700,7 @@ def test_malformed_model_output_is_permanent(
     monkeypatch.setattr(
         model_gateway,
         "generate",
-        lambda system, user: model_gateway.ModelResult(
+        lambda system, user, **kw: model_gateway.ModelResult(
             content=payload,
             provider="fake",
             model="fake",
@@ -1100,7 +1100,7 @@ def test_workflow_can_propose_again_after_rejection(client, monkeypatch):
     monkeypatch.setattr(
         model_gateway,
         "generate",
-        lambda system, user: _result({"memory": "用户爱吃甜食"}),
+        lambda system, user, **kw: _result({"memory": "用户爱吃甜食"}),
     )
 
     with SessionLocal() as session:
@@ -1182,7 +1182,7 @@ def test_an_empty_answer_is_retried_once_before_giving_up(
 
     calls = {"n": 0}
 
-    def flaky(system, user_prompt):
+    def flaky(system, user_prompt, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
             raise model_gateway.EmptyCompletion("empty content")

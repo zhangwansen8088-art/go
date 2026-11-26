@@ -304,7 +304,9 @@ def run(session: Session, task: Task) -> TidyResult:
     for contact_id, group in _by_contact(events).items():
         name = _contact_name(session, user_id, contact_id)
         with usage.record_model_calls(user_id, "daily_tidy"):
-            result = model_gateway.generate(SYSTEM_PROMPT, build_user_prompt(name, group))
+            result = model_gateway.generate(
+                SYSTEM_PROMPT, build_user_prompt(name, group), user_id=user_id
+            )
 
         known = list(
             session.execute(

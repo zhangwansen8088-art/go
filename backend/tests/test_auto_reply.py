@@ -131,7 +131,7 @@ def _stub_model(monkeypatch, text: str = "明天下午两点以后都可以。")
         output_tokens = 0
 
     monkeypatch.setattr(
-        auto_reply.model_gateway, "generate", lambda system, user: _Result()
+        auto_reply.model_gateway, "generate", lambda system, user, **kw: _Result()
     )
 
 
@@ -208,7 +208,7 @@ def test_level_zero_does_nothing(base_settings, monkeypatch):
     from app.super_agent.workflows import auto_reply
 
     monkeypatch.setattr(
-        auto_reply.model_gateway, "generate", lambda s, u: called.append(1)
+        auto_reply.model_gateway, "generate", lambda s, u, **kw: called.append(1)
     )
     sent = _capture_sends(monkeypatch)
 

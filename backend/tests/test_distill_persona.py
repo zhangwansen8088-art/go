@@ -745,7 +745,7 @@ def test_conflicts_are_saved_when_both_claims_survive(alembic_runner, session):
 def fake_generate(monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def fake(system: str, user: str) -> model_gateway.ModelResult:
+    def fake(system: str, user: str, **kwargs) -> model_gateway.ModelResult:
         calls.append((system, user))
         return model_gateway.ModelResult(
             content=_respond(system, user),
@@ -888,7 +888,7 @@ def test_rate_limit_during_build_leaves_version_building(
 
     from app import model_gateway
 
-    def limited(system: str, user: str):
+    def limited(system: str, user: str, **kwargs):
         raise model_gateway.RateLimited(30)
 
     monkeypatch.setattr(model_gateway, "generate", limited)

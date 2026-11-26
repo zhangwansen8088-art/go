@@ -187,7 +187,7 @@ def _result(candidates, *, provider="fake-provider", model="fake-model-1"):
 def fake_gateway(monkeypatch):
     calls = []
 
-    def fake(system: str, user: str):
+    def fake(system: str, user: str, **kwargs):
         calls.append((system, user))
         return _result(["候选一", "候选二", "候选三"])
 
@@ -203,7 +203,7 @@ def gateway_returning_duplicates(monkeypatch):
     ``ON CONFLICT DO NOTHING`` must be what makes this a two-row insert.
     """
 
-    def fake(system: str, user: str):
+    def fake(system: str, user: str, **kwargs):
         return _result(["完全一样", "完全一样", "换一个说法"])
 
     monkeypatch.setattr(model_gateway, "generate", fake)
@@ -957,7 +957,7 @@ def test_invalid_model_output_is_permanent(alembic_runner, session, monkeypatch)
     task = _make_task(session, event)
     session.commit()
 
-    def not_a_list(system, user):
+    def not_a_list(system, user, **kwargs):
         return model_gateway.ModelResult(
             content="I cannot do that.",
             provider="fake",
@@ -980,7 +980,7 @@ def test_empty_candidate_list_is_permanent(alembic_runner, session, monkeypatch)
     session.commit()
 
     monkeypatch.setattr(
-        model_gateway, "generate", lambda system, user: _result([])
+        model_gateway, "generate", lambda system, user, **kw: _result([])
     )
 
     with pytest.raises(model_gateway.PermanentTaskError):

@@ -364,10 +364,13 @@
       '<p class="hint">密钥只在保存时提交一次，之后只显示后四位。' +
       "「验证」会真的调用平台接口，告诉你连的是哪个机器人，而不是只回一句“已保存”。</p>" +
       '<div id="channels-body"><div class="empty">读取中…</div></div>' +
-      "</section>";
+      "</section>" +
+      renderModelBlock();
 
     $("#channels-refresh").addEventListener("click", loadChannels);
+    $("#model-refresh").addEventListener("click", loadModelSection);
     loadChannels();
+    loadModelSection();
   }
 
   async function loadChannels() {
@@ -520,6 +523,180 @@
       loadChannels();
     } catch (err) {
       showBanner("操作失败：" + err.message, "error", false);
+    }
+  }
+
+
+  function renderModelBlock() {
+    return (
+      '<section class="panel" id="model-panel">' +
+      '<div class="panel-head"><h2>模型</h2>' +
+      '<span class="sub">这个账号用哪个模型；没配就用服务器上的全局模型</span>' +
+      '<button id="model-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">填 OpenAI 兼容的地址（例如 https://api.deepseek.com/v1）。' +
+      "「验证」会真的发一次一个 token 的请求——能连通不等于能回答，所以要真发。</p>" +
+      '<div id="model-body"><div class="empty">读取中…</div></div>' +
+      "</section>"
+    );
+  }
+
+  async function loadModelSection() {
+    const box = $("#model-body");
+    if (!box) return;
+    let data;
+    try {
+      data = await api("/api/models?user_id=" + encodeURIComponent(state.userId));
+    } catch (err) {
+      box.innerHTML =
+        '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+
+    const sourceText =
+      data.source === "database" ? "使用这里保存的模型"
+      : data.source === "env" ? "使用服务器全局模型"
+      : "未配置";
+    const rows = (data.configs || [])
+      .map(function (c) {
+        return (
+          '<div class="version">' +
+          '<div class="version-head">' +
+          '<span class="version-title">' + esc(c.label) + "</span>" +
+          (c.is_default ? '<span class="badge active">默认</span>' : "") +
+          '<span class="event-meta">' + esc(c.model) + "</span>" +
+          "</div>" +
+          '<div class="version-meta"><span>' + esc(c.base_url) + "</span>" +
+          "<span>" + (c.api_key_set ? "密钥已保存 " + esc(c.api_key_hint || "") : "无密钥") +
+          "</span></div>" +
+          '<div class="action-bar">' +
+          (c.is_default ? "" :
+            '<button class="btn small" type="button" data-model-default="' + c.id + '">设为默认</button>') +
+          '<button class="btn small" type="button" data-model-verify="' + c.id + '">验证</button>' +
+          '<button class="btn small danger" type="button" data-model-delete="' + c.id +
+          '" data-label="' + esc(c.label) + '">删除</button>' +
+          '<span class="msg" id="model-msg-' + c.id + '"></span>' +
+          "</div></div>"
+        );
+      })
+      .join("");
+
+    box.innerHTML =
+      '<div class="version-meta" style="margin-bottom:10px"><span>' +
+      esc(sourceText) +
+      (data.model ? " · " + esc(data.model) : "") +
+      "</span></div>" +
+      (rows || '<div class="empty">还没有保存过模型配置。</div>') +
+      '<div class="row">' +
+      '<div class="field"><label for="model-label">名字</label>' +
+      '<input id="model-label" type="text" placeholder="例如 我的 DeepSeek" /></div>' +
+      '<div class="field"><label for="model-base">接口地址</label>' +
+      '<input id="model-base" type="text" placeholder="https://api.deepseek.com/v1" /></div>' +
+      '<div class="field"><label for="model-name">模型名</label>' +
+      '<input id="model-name" type="text" placeholder="deepseek-flash" /></div>' +
+      '<div class="field"><label for="model-key">API Key（本地模型可空）</label>' +
+      '<input id="model-key" type="password" autocomplete="off" /></div>' +
+      '<div class="field"><label for="model-max">最大输出 tokens（可空）</label>' +
+      '<input id="model-max" type="number" min="1" step="1" /></div>' +
+      '<button id="model-save" class="btn primary" type="button">保存并设为默认</button>' +
+      '<span id="model-msg" class="msg"></span>' +
+      "</div>";
+
+    $("#model-save").addEventListener("click", saveModel);
+    box.querySelectorAll("[data-model-verify]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        verifyModel(Number(b.dataset.modelVerify));
+      });
+    });
+    box.querySelectorAll("[data-model-default]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        setDefaultModel(Number(b.dataset.modelDefault));
+      });
+    });
+    box.querySelectorAll("[data-model-delete]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        deleteModel(Number(b.dataset.modelDelete), b.dataset.label);
+      });
+    });
+  }
+
+  async function saveModel() {
+    if (!requireUserId()) return;
+    const body = {
+      user_id: Number(state.userId),
+      label: ($("#model-label").value || "default").trim(),
+      base_url: $("#model-base").value.trim(),
+      model: $("#model-name").value.trim(),
+      is_default: true,
+    };
+    const key = $("#model-key").value.trim();
+    if (key) body.api_credential = key;
+    const maxRaw = $("#model-max").value.trim();
+    if (maxRaw) body.max_tokens = Number(maxRaw);
+
+    if (!body.base_url || !body.model) {
+      setMsg("model-msg", "接口地址和模型名都要填。", "error");
+      return;
+    }
+    try {
+      await api("/api/models?user_id=" + encodeURIComponent(state.userId), {
+        method: "POST",
+        json: body,
+      });
+      setMsg("model-msg", "已保存。建议点「验证」确认能连上。", "success");
+      $("#model-key").value = "";
+      loadModelSection();
+    } catch (err) {
+      setMsg(
+        "model-msg",
+        err.status === 409 ? "同名配置已存在，换个名字。" : "保存失败：" + err.message,
+        "error"
+      );
+    }
+  }
+
+  async function verifyModel(id) {
+    if (!requireUserId()) return;
+    setMsg("model-msg-" + id, "验证中…", "info");
+    try {
+      const result = await api(
+        "/api/models/" + id + "/verify?user_id=" + encodeURIComponent(state.userId),
+        { method: "POST" }
+      );
+      setMsg(
+        "model-msg-" + id,
+        (result.ok ? "✓ " : "✗ ") + result.detail,
+        result.ok ? "success" : "error"
+      );
+    } catch (err) {
+      setMsg("model-msg-" + id, "验证失败：" + err.message, "error");
+    }
+  }
+
+  async function setDefaultModel(id) {
+    if (!requireUserId()) return;
+    try {
+      await api(
+        "/api/models/" + id + "?user_id=" + encodeURIComponent(state.userId),
+        { method: "PATCH", json: { user_id: Number(state.userId), is_default: true } }
+      );
+      loadModelSection();
+    } catch (err) {
+      showBanner("设置失败：" + err.message, "error", false);
+    }
+  }
+
+  async function deleteModel(id, label) {
+    if (!window.confirm("删除模型配置「" + label + "」？删掉后会回到服务器全局模型。")) {
+      return;
+    }
+    try {
+      await api(
+        "/api/models/" + id + "?user_id=" + encodeURIComponent(state.userId),
+        { method: "DELETE" }
+      );
+      loadModelSection();
+    } catch (err) {
+      showBanner("删除失败：" + err.message, "error", false);
     }
   }
 

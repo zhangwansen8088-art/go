@@ -230,6 +230,7 @@ def run(session: Session, task: Task) -> ProposalResult:
             result = model_gateway.generate(
                 SYSTEM_PROMPT,
                 build_user_prompt(feedback, event),
+                user_id=event.user_id,
             )
         except model_gateway.EmptyCompletion:
             # One retry before treating empty as "nothing to remember": a real

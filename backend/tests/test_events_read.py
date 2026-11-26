@@ -465,7 +465,7 @@ def test_reanalyze_rearms_the_failed_task_and_a_second_attempt_runs(client, monk
     monkeypatch.setattr(
         model_gateway,
         "generate",
-        lambda system, user: model_gateway.ModelResult(
+        lambda system, user, **kw: model_gateway.ModelResult(
             content='{"summary": "重新分析成功。", "intent": "重试"}',
             provider="fake",
             model="fake",

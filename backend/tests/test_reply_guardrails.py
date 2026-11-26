@@ -174,7 +174,7 @@ def _run_generation(monkeypatch, reply_json: str):
         output_tokens = 0
 
     monkeypatch.setattr(
-        generate_reply.model_gateway, "generate", lambda s, u: _Result()
+        generate_reply.model_gateway, "generate", lambda s, u, **kw: _Result()
     )
 
     event_id = _seed_event()

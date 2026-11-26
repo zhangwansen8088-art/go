@@ -187,6 +187,7 @@ def run(session: Session, task: Task) -> AnalysisResult:
         result = model_gateway.generate(
             SYSTEM_PROMPT,
             build_user_prompt(event),
+            user_id=event.user_id,
         )
     summary, intent = parse_analysis(result.content)
 

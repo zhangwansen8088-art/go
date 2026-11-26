@@ -148,6 +148,12 @@ class EmptyCompletion(GatewayError):
     rate_limited = False
 
 
+def _settings():
+    from app.config import settings
+
+    return settings
+
+
 def _clamp_retry_after(seconds: float) -> float:
     """Bound a wait to ``[0, MAX_RETRY_AFTER]``.
 
@@ -457,20 +463,62 @@ class Gateway:
 #: Built on first module-level :func:`generate` call, from app settings.
 _default_gateway: Gateway | None = None
 
+#: Per-account gateways, keyed by user id. Built on first use and reused, so a
+#: busy account does not rebuild an httpx client on every call. Cleared when a
+#: console edit changes that account's configuration.
+_user_gateways: dict[int, "Gateway"] = {}
+
 
 def _get_default_gateway() -> Gateway:
     global _default_gateway
     if _default_gateway is None:
-        from app.config import settings
-
-        _default_gateway = Gateway.from_settings(settings)
+        _default_gateway = Gateway.from_settings(_settings())
     return _default_gateway
 
 
-def generate(system: str, user: str) -> ModelResult:
-    """Run one completion through the configured gateway.
+def _gateway_for(user_id: int | None) -> "Gateway":
+    """The gateway a call by ``user_id`` should use.
 
-    This is the interface business code imports. Use :class:`Gateway`
-    directly only in tests or when a non-default provider is needed.
+    With no account, the deployment default — exactly the pre-existing
+    behaviour. With one, that account's own row when it has configured a
+    model; otherwise the same default. Building here (rather than at import)
+    keeps a misconfigured endpoint from stopping the worker at startup.
     """
-    return _get_default_gateway().generate(system, user)
+    if user_id is None:
+        return _get_default_gateway()
+
+    cached = _user_gateways.get(user_id)
+    if cached is not None:
+        return cached
+
+    from app import models_registry
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        effective = models_registry.effective(session, user_id)
+        # The row is detached after the session closes; copy what is needed.
+        kwargs = effective.as_gateway_kwargs()
+
+    if effective.source != "database":
+        return _get_default_gateway()
+
+    gateway = Gateway(**kwargs)  # type: ignore[arg-type]
+    _user_gateways[user_id] = gateway
+    return gateway
+
+
+def forget_user_gateway(user_id: int) -> None:
+    """Drop a cached per-account gateway after its configuration changed."""
+    gateway = _user_gateways.pop(user_id, None)
+    if gateway is not None:
+        gateway.close()
+
+
+def generate(system: str, user: str, user_id: int | None = None) -> ModelResult:
+    """Run one completion through the gateway for ``user_id`` (or the default).
+
+    This is the interface business code imports. Passing ``user_id`` makes the
+    call use that account's configured model; omitting it keeps the
+    deployment-wide default, which is what every existing caller does.
+    """
+    return _gateway_for(user_id).generate(system, user)
