@@ -94,21 +94,39 @@ def _longest_run(line: str) -> str:
     return best
 
 
+#: In a genuine reading, most non-empty lines carry words. In noise, most lines
+#: are debris with the occasional accidental word ("eat", "SN") among them, so
+#: a single lucky line is not enough — the file as a whole has to look like text.
+MIN_WORDLIKE_SHARE = 0.5
+
+
 def is_readable(text: str) -> bool:
     """True when ``text`` is worth storing as the image's content.
 
-    The whole rule is: does any single line look like a word? See
-    :func:`_line_is_wordlike` for what that means — CJK at two characters,
-    Latin at three, and a repeated or bare-capital-pair token never.
+    Two conditions, both about the text as a whole rather than one lucky line:
 
-    One line is enough on purpose. A screenshot with a single label ("已签收",
-    "Total: 1,234.56") is a real reading, and requiring more would discard it.
-    Noise from a text-free photo does not produce even one wordlike line: it
-    produces "SS", "yy", "}", "ae | -" — marks that fail the test on their own.
+    * **At least one wordlike line.** See :func:`_line_is_wordlike` — CJK at two
+      characters, Latin at three, never a repeated token ("SS", "yy") and never
+      a bare capital pair.
+    * **Wordlike lines are at least half the non-empty lines.** Noise does throw
+      up the occasional real word ("eat", "人") among its debris; requiring a
+      majority is what separates "text with OCR errors" from "a picture the
+      engine tried to read".
+
+    The single-label case still passes: "已签收" on its own is one wordlike line
+    and zero others, so its share is 100%.
     """
     if not text or not text.strip():
         return False
-    return any(_line_is_wordlike(line) for line in text.splitlines())
+
+    lines = [line for line in text.splitlines() if _meaningful_chars(line)]
+    if not lines:
+        return False
+
+    wordlike = [line for line in lines if _line_is_wordlike(line)]
+    if not wordlike:
+        return False
+    return len(wordlike) / len(lines) >= MIN_WORDLIKE_SHARE
 
 
 def placeholder() -> str:

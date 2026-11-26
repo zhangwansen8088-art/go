@@ -144,3 +144,38 @@ def test_an_empty_ocr_result_also_gets_the_placeholder(monkeypatch):
     result = gateways._transcribe_media("telegram", _inbound_image_message())
     assert result is not None
     assert result[1] == "（图片里没有识别出文字）"
+
+
+# --------------------------------------------------------------------------
+# the majority rule, pinned against real outputs
+# --------------------------------------------------------------------------
+
+#: Verbatim OCR output from three real messages, kept because they are the
+#: cases that defeated the first version of the gate: each contains debris
+#: *and* something that looks like a word, so "any wordlike line" passed them.
+REAL_EVENT_3 = "ss ST 击    }                  .        |\na"
+REAL_EVENT_4 = (
+    "G) Styles, scripts, and images from other files don't load in this "
+    "preview. A dev server can load them."
+)
+REAL_EVENT_16 = (
+    "SS                  ;\nSS\nSS\n\nSS   yy :\n\nae |    -\n\n"
+    "eat  i}  SN    人"
+)
+
+
+def test_a_photo_with_scattered_marks_is_not_readable():
+    assert is_readable(REAL_EVENT_3) is False
+
+
+def test_a_screenshot_with_real_text_is_readable():
+    assert is_readable(REAL_EVENT_4) is True
+
+
+def test_one_lucky_word_among_debris_is_not_enough():
+    """Event 16 contains "eat" and "人"; it is still a photograph."""
+    assert is_readable(REAL_EVENT_16) is False
+
+
+def test_a_single_label_is_still_a_reading():
+    assert is_readable("已签收") is True
