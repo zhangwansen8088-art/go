@@ -11,6 +11,7 @@ digest never becomes noise.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time, timezone
@@ -24,6 +25,8 @@ from app.models.event import Event
 from app.models.memory import Memory
 from app.models.memory_proposal import MemoryProposal
 from app.models.task import Task
+
+logger = logging.getLogger(__name__)
 
 #: Telegram's limit is 4096 characters; leave room for the truncation marker.
 MAX_CHARS = 3900
@@ -43,7 +46,19 @@ class DigestResult:
 
 
 def _send(chat_id: str, text: str) -> None:
-    telegram.send_text(chat_id, text)
+    """Hand the digest to Telegram, and record that we did.
+
+    The task row says ``succeeded`` whenever this workflow returned, so without
+    these two lines "did my summary go out?" was only answerable by opening
+    Telegram — and an outage looked the same as a quiet day.
+    """
+    logger.info("digest: sending %d chars to chat %s", len(text), chat_id)
+    try:
+        telegram.send_text(chat_id, text)
+    except Exception:
+        logger.warning("digest: send to chat %s failed", chat_id, exc_info=True)
+        raise
+    logger.info("digest: sent to chat %s", chat_id)
 
 
 def _settings():
