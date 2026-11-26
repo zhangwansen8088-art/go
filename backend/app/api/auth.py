@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import auth, login_audit, login_limits
+from app import auth, login_alert, login_audit, login_limits
 from app.db import get_session
 from app.models.login_attempt import LoginAttempt
 from app.models.user import User
@@ -76,6 +76,7 @@ def login(
         # Same work as a wrong password: existence must not leak through timing.
         auth.verify_password(body.password, auth.timing_decoy_hash())
         login_limits.record_failure(client)
+        login_alert.check(client)
         # Recorded with no user id: the HTTP answer hides whether the account
         # exists, and this row is the one place that does not.
         login_audit.record(
@@ -90,6 +91,7 @@ def login(
         raise HTTPException(status_code=401, detail="email or password is wrong")
     if not auth.verify_password(body.password, user.password_hash):
         login_limits.record_failure(client)
+        login_alert.check(client)
         login_audit.record(
             session,
             user_id=user.id,
@@ -102,6 +104,8 @@ def login(
         raise HTTPException(status_code=401, detail="email or password is wrong")
 
     login_limits.clear(client)
+    # The next burst from this address is a new event and gets its own alert.
+    login_alert.forget(client)
     login_audit.record(
         session,
         user_id=user.id,

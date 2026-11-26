@@ -60,7 +60,20 @@ SYSTEM_PROMPT = (
     "You draft replies on behalf of the assistant's user. Return JSON only, "
     "no prose and no code fences: an array of candidate reply strings in the "
     "message's own language. Each candidate must be ready to send as-is. "
-    "Do not invent facts that are not in the message."
+    "Do not invent facts that are not in the message.\n"
+    "\n"
+    "Hard rules — these override any style or persona instruction below:\n"
+    "- Never state or imply a price, discount, refund, compensation or payment "
+    "term. If the message asks about money, say you will check and confirm, "
+    "instead of naming a number.\n"
+    "- Never promise a deadline, delivery date, or availability. Offer to "
+    "confirm the time rather than commit to it.\n"
+    "- Never make a promise on the user's behalf, and never accept a contract, "
+    "a liability or a legal commitment.\n"
+    "- When the message asks for something you cannot confirm from the context, "
+    "defer: say you will check and get back, rather than guess.\n"
+    "A reply that breaks these rules is worse than no reply, because the user "
+    "has to send it anyway or explain why not."
 )
 
 #: Default cap on the persona section, in **characters** (Unicode code
@@ -578,6 +591,61 @@ def build_system_prompt(persona_block: str, memory_section: str = "") -> str:
     return "\n\n".join(parts)
 
 
+#: Phrases that turn a reply from conversation into a commitment. Each entry is
+#: (rule name, pattern). The rule name is what the operator sees when a draft is
+#: withheld, so it is short and says what went wrong.
+#:
+#: Narrow on purpose: this matches the words that name a commitment, not the
+#: topic. "你问的价格我核实一下" is a question about price, not a promise, and
+#: must pass.
+_COMMITMENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("price", re.compile(r"(打|给|按)[^。！？!?]{0,6}折")),
+    ("price", re.compile(r"(最便宜|最低价|最低给你|一口价)")),
+    ("price", re.compile(r"(价格|价钱)[^。！？!?]{0,4}(给你|按|就)[^。！？!?]{0,6}\d")),
+    ("discount", re.compile(r"\d+\s*%\s*(off|discount)", re.IGNORECASE)),
+    ("discount", re.compile(r"(discount|off)\s*(\d+)", re.IGNORECASE)),
+    ("refund", re.compile(r"(可以|给你|就)(退|退款|退货)")),
+    ("refund", re.compile(r"\b(refund|money back)\b", re.IGNORECASE)),
+    ("promise", re.compile(r"(我保证|保证|我承诺|承诺你|一定送到|一定给你|包你)")),
+    ("promise", re.compile(r"\b(I promise|guarantee|we'll refund|be delivered by)\b", re.IGNORECASE)),
+    ("deadline", re.compile(r"(周三|周四|周五|周六|周日|周一|周二)之前一定")),
+)
+
+
+def filter_candidates(
+    candidates: list[str],
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Split drafts into what may be kept and what must be withheld.
+
+    ``(kept, rejected)`` where each rejected entry is ``(text, rule)``. A draft
+    that breaks a hard rule never reaches the user as a ready-to-send reply —
+    the console shows it as blocked instead. Withholding is not a failure: the
+    generation still succeeds, and the user can write their own reply.
+
+    This is a screen, not a guarantee of safe language: it catches the explicit
+    commitments (a price, a discount, a refund, a promise, a fixed deadline),
+    which are the ones a customer will hold the user to. It does not try to
+    catch tone, implication or a promise phrased without any of those words.
+    """
+    kept: list[str] = []
+    rejected: list[tuple[str, str]] = []
+    for text in candidates:
+        rule = _rule_broken(text)
+        if rule is None:
+            kept.append(text)
+        else:
+            rejected.append((text, rule))
+    return kept, rejected
+
+
+def _rule_broken(text: str) -> str | None:
+    """The first hard rule ``text`` breaks, or ``None``."""
+    for rule, pattern in _COMMITMENT_PATTERNS:
+        if pattern.search(text):
+            return rule
+    return None
+
+
 def _decode_json(content: str) -> object:
     """Parse the answer, tolerating a ```json fence a model may add anyway."""
     raw = content.strip()
@@ -677,6 +745,24 @@ def run(session: Session, task: Task) -> ReplyGenerationResult:
             build_user_prompt(event, analysis),
         )
     candidates = parse_candidates(result.content)
+    # The prompt asks the model to avoid commitments; this is what enforces it.
+    # A draft that names a price, a discount, a refund or a promise is not
+    # stored as a candidate at all, so it can never be one press from being
+    # sent in the user's name.
+    candidates, withheld = filter_candidates(candidates)
+    if withheld:
+        logger.warning(
+            "withheld %d reply candidate(s) that broke a hard rule event_id=%s rules=%s",
+            len(withheld),
+            event.id,
+            sorted({rule for _, rule in withheld}),
+        )
+    if not candidates:
+        # Every draft committed to something. That is a failed generation, not
+        # an empty success: the user must be told, not shown a blank list.
+        raise PermanentTaskError(
+            "every reply candidate broke a hard rule (price/discount/refund/promise)"
+        )
 
     candidate_ids: list[int] = []
     skipped = 0
