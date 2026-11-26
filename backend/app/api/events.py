@@ -11,7 +11,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+)
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -373,6 +382,10 @@ def list_events(
                 # The preview clips at 160 chars; a chat thread needs the
                 # whole message.
                 "content": content,
+                # Whether there is an original to render, and what it is. A
+                # photo whose OCR found nothing still deserves to be seen.
+                "has_media": bool(event.media_key),
+                "media_type": event.media_type,
                 "status": event.status,
                 # The event status *is* the analysis state
                 # (received/analyzing/ready/analysis_failed); both keys are
@@ -433,6 +446,11 @@ def get_event(
         "happened_at": event.happened_at,
         "sender": event.sender,
         "content": event.content,
+        # The console renders the original when there is one; a photo whose
+        # OCR found nothing is still worth looking at.
+        "has_media": bool(event.media_key),
+        "media_type": event.media_type,
+        "media_size": event.media_size,
         "status": event.status,
         "analysis_status": event.status,
         "created_at": event.created_at,
@@ -441,6 +459,39 @@ def get_event(
         "candidate_count": count,
         "has_candidates": count > 0,
     }
+
+
+@router.get("/{event_id}/media")
+def get_event_media(
+    event_id: int,
+    user_id: int,
+    session: Session = Depends(get_session),
+) -> Response:
+    """The original image or voice note, exactly as it was stored.
+
+    The content type is sent as recorded, not as ``application/octet-stream``:
+    a browser refuses to render an image it is told is a download.
+
+    Ownership is the same rule as every other event route — another account's
+    event is a 404. The bytes are cached privately for a few minutes so
+    re-opening a thread does not re-fetch from object storage every time.
+    """
+    event = _load_live_event_for_user(session, event_id, user_id)
+    if not event.media_key or not event.media_bucket:
+        raise HTTPException(status_code=404, detail="event has no media")
+
+    from app import media_store
+
+    blob = media_store.fetch_media(event.media_bucket, event.media_key)
+    if blob is None:
+        # Storage is configured but the object is gone, or storage is off.
+        raise HTTPException(status_code=404, detail="media is not available")
+
+    return Response(
+        content=blob,
+        media_type=event.media_type or "application/octet-stream",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 @router.post("/{event_id}/analyze", status_code=202)
