@@ -152,3 +152,27 @@ def test_the_trailing_slash_on_the_url_does_not_double(monkeypatch):
 
     video.read(b"bytes")
     assert urls == ["http://video:8792/read"]
+
+
+def test_the_video_client_returns_text_without_a_prefix(monkeypatch):
+    """The gateway adds ``[视频] ``; if the sidecar also does, a real message
+    reads "[视频] [视频] 画面：…". Caught only by running a real video through
+    the gateway — in unit tests each side was mocked, so both believed they
+    were right.
+    """
+    from app import video
+
+    _settings(monkeypatch, "http://video:8792")
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {"text": "画面：ORDER 123"}
+
+    monkeypatch.setattr(video.httpx, "post", lambda url, **kw: _Response())
+
+    reading = video.read(b"bytes")
+
+    assert reading is not None
+    assert reading.text == "画面：ORDER 123"

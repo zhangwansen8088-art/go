@@ -127,8 +127,13 @@ def extract_audio(video: bytes) -> bytes | None:
 
 
 def compose(frame_texts: list[str], speech: str | None) -> str:
-    """One line for the event's content: what was seen, then what was said."""
-    parts = ["[视频]"]
+    """One line for the event's content: what was seen, then what was said.
+
+    No ``[视频]`` prefix here: the gateway adds it (``_VIDEO_PREFIX``), and both
+    adding it produced "[视频] [视频] 画面：…" on the first real video — a
+    duplicate no unit test could see, because each side was mocked.
+    """
+    parts: list[str] = []
     seen: list[str] = []
     for text in frame_texts:
         cleaned = " ".join(text.split())
