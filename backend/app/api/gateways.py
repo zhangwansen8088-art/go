@@ -64,25 +64,46 @@ def _settings():
     return settings
 
 
-def _platform(platform: str, session: Session | None = None) -> dict[str, object]:
+def _platform(
+    platform: str, session: Session | None = None, settings: object | None = None
+) -> dict[str, object]:
     """Effective config for one platform; 404 when nothing is configured.
 
-    The credentials come from :func:`app.channels.effective`, which reads the
-    owning account's row when there is one and `.env` otherwise. Before this
-    existed the values were read straight from settings; the shape of the
-    returned dict is unchanged so every caller keeps working.
+    Credentials come from :func:`app.channels.effective`: the owning account's
+    row when there is one, `.env` otherwise.
+
+    **The data source decides the account.** ``*_USER_ID`` only chooses the
+    owner when a source is first created; once a source exists its ``user_id``
+    is the truth, because every event, memory and reply is filed under
+    ``event.user_id`` and a mismatch files one person's conversation under
+    another's account — silently, with no error anywhere. The deployed data has
+    exactly this shape (Telegram sources owned by account 1, ``TELEGRAM_USER_ID``
+    saying 2), so trusting the setting here would re-file every Telegram
+    message.
     """
     if platform not in _PLATFORMS:
         raise HTTPException(status_code=404, detail="unknown gateway")
 
     from app import channels
+    from app.models.source import DataSource
 
-    settings = _settings()
+    settings = settings or _settings()
     channel = (
         channels.effective(session, None, platform, settings)
         if session is None
         else channels.effective_for_webhook(session, platform, settings)
     )
+
+    source_id = channel.source_id or getattr(
+        settings, channels.ENV_SOURCE[platform], None
+    )
+    user_id = channel.user_id
+    if session is not None and source_id:
+        source = session.get(DataSource, source_id)
+        if source is not None:
+            # The source's owner wins over the configured account.
+            user_id = source.user_id
+
     kind = "telegram" if platform == "telegram" else "meta"
     conf = {
         "kind": kind,
@@ -90,13 +111,10 @@ def _platform(platform: str, session: Session | None = None) -> dict[str, object
         "verify_token": channel.fields.get("secret_token")
         if platform == "telegram"
         else channel.fields.get("verify_token"),
-        "user_id": channel.user_id,
-        "source_id": channel.source_id or getattr(
-            settings, channels.ENV_SOURCE[platform], None
-        ),
+        "user_id": user_id,
+        "source_id": source_id,
     }
-    ready = channel.configured
-    if not ready:
+    if not channel.configured:
         raise HTTPException(status_code=404, detail="gateway not configured")
     return conf
 
