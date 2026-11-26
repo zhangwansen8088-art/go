@@ -22,10 +22,53 @@ logger = logging.getLogger(__name__)
 _TIMEOUT_SECONDS = 120.0
 
 
-def is_enabled() -> bool:
+def _settings():
     from app.config import settings
 
-    return bool(settings.asr_base_url)
+    return settings
+
+
+def is_enabled() -> bool:
+    return bool(_settings().asr_base_url)
+
+
+def transcribe_with_score(
+    audio: bytes,
+) -> tuple[str, float | None] | None:
+    """``(text, no_speech_prob)``; ``None`` when disabled or unreachable.
+
+    ``no_speech_prob`` is the model's own doubt that there was speech at all.
+    Measured 0.83 on a sine wave that transcribes to "请点赞 订阅 转发 打赏",
+    and 0.02 on real speech — the strongest available signal that a
+    transcription is the model's invention.
+    """
+    settings = _settings()
+    if not audio or not settings.asr_base_url:
+        return None
+    url = settings.asr_base_url.rstrip("/") + "/asr"
+    try:
+        response = httpx.post(
+            url,
+            content=audio,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("asr sidecar unreachable: %s", exc)
+        return None
+    if response.status_code >= 400:
+        logger.warning("asr sidecar returned %s", response.status_code)
+        return None
+    try:
+        body = response.json()
+    except (ValueError, AttributeError):
+        logger.warning("asr sidecar returned a non-JSON body")
+        return None
+
+    text = str((body or {}).get("text") or "").strip()
+    raw = (body or {}).get("no_speech_prob")
+    prob = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+    return text, prob
 
 
 def transcribe(audio: bytes) -> str | None:

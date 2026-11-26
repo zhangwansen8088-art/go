@@ -37,7 +37,7 @@ from app.gateways import meta
 from app.imports.text_export import external_id_for
 from app.models.event import Event
 from app.models.source import DataSource
-from app import ocr_text
+from app import asr_text, ocr_text
 from app.auto_reply import queue_if_eligible
 from app.notify import queue_notice
 
@@ -172,8 +172,18 @@ def _transcribe_media(
         if not asr.is_enabled():
             return None
         audio = _download_media(platform, message)
-        text = asr.transcribe(audio) if audio else None
-        if not text:
+        if not audio:
+            return None
+        result = asr.transcribe_with_score(audio)
+        text, no_speech = result if result else ("", None)
+        if not asr_text.is_plausible_speech(text or "", no_speech):
+            # Whisper does not return empty over silence; it returns trailer
+            # text ("请点赞 订阅 转发 打赏"). Keeping the file and dropping the
+            # words is the honest outcome.
+            logger.info(
+                "gateway %s: voice note had no plausible speech; not stored",
+                platform,
+            )
             return None
         return (_AUDIO_PREFIX, text, audio, _content_type(message, "audio/ogg"))
     if message.kind == "video":

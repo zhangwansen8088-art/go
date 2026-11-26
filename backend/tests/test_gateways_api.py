@@ -334,7 +334,9 @@ def test_voice_message_is_stored_with_its_transcript(client, monkeypatch):
 
     monkeypatch.setattr(meta, "fetch_whatsapp_media", lambda media_id: b"ogg-bytes")
     monkeypatch.setattr(asr, "is_enabled", lambda: True)
-    monkeypatch.setattr(asr, "transcribe", lambda data: "明天三点见")
+    monkeypatch.setattr(
+        asr, "transcribe_with_score", lambda data: ("明天三点见", 0.02)
+    )
 
     response = client.post(
         "/api/gateways/whatsapp/webhook",

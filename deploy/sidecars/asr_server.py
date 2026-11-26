@@ -42,7 +42,7 @@ def _model():
     return _MODEL
 
 
-def transcribe(data: bytes) -> str:
+def transcribe(data: bytes) -> tuple[str, float | None]:
     """Decode with ffmpeg straight to float32, then run the model on the array.
 
     faster-whisper decodes with PyAV when given a path, and current PyAV no
@@ -67,15 +67,32 @@ def transcribe(data: bytes) -> str:
     with _LOCK:
         # Whisper defaults to Traditional Chinese for zh audio; the prompt
         # biases it to Simplified, which is what the chat data uses.
+        #
+        # ``vad_filter`` is the guard against the model inventing speech over
+        # silence: without it a sine wave transcribes to "请点赞 订阅 转发 打赏".
+        # The highest ``no_speech_prob`` seen is reported alongside the text so
+        # the caller can refuse a segment the model itself doubts.
         segments, _info = _model().transcribe(
             audio,
             language=LANGUAGE,
             beam_size=1,
             initial_prompt="以下是一段普通话对话，使用简体中文。",
+            vad_filter=True,
+            no_speech_threshold=0.6,
         )
-        text = "".join(segment.text for segment in segments).strip()
-    print(f"asr: {len(text)} chars", file=sys.stderr)
-    return text
+        parts: list[str] = []
+        worst_no_speech: float | None = None
+        for segment in segments:
+            parts.append(segment.text)
+            prob = getattr(segment, "no_speech_prob", None)
+            if isinstance(prob, (int, float)):
+                worst_no_speech = max(worst_no_speech or 0.0, float(prob))
+        text = "".join(parts).strip()
+    print(
+        f"asr: {len(text)} chars, no_speech={worst_no_speech}",
+        file=sys.stderr,
+    )
+    return text, worst_no_speech
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "empty body"})
             return
         try:
-            text = transcribe(data)
+            text, no_speech = transcribe(data)
         except Exception as exc:
             print(f"asr failed: {exc}", file=sys.stderr)
             self._json(500, {"error": "transcription failed"})
