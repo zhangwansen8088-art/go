@@ -82,6 +82,10 @@ def is_readable(text: str) -> bool:
     """True when ``text`` is worth storing as the image's content."""
     if not text or not text.strip():
         return False
+    if text.strip() == placeholder():
+        # Our own marker is not a reading; a re-run over an already-cleaned row
+        # must not flip it back to "readable" and leave the row alone by luck.
+        return False
 
     tokens = _tokens(text)
     if not tokens:

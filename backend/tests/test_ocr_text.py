@@ -169,3 +169,10 @@ def test_one_lucky_word_among_debris_is_not_enough():
 
 def test_a_single_label_is_still_a_reading():
     assert is_readable("已签收") is True
+
+
+def test_our_own_placeholder_is_not_a_reading():
+    """A cleanup re-run must not decide an already-cleaned row is readable."""
+    from app.ocr_text import placeholder
+
+    assert is_readable(placeholder()) is False
