@@ -238,3 +238,27 @@ docker compose -f docker-compose.deploy.yml exec -T api \
 存储时映射为 `access_token` / `page_access_token`，目的是让 OpenAPI 文档不含
 凭据形状的字段名。
 
+## 模型接入（2026-11-26 新增）
+
+每个账号可以在控制台「接入」页的「模型」区块保存自己的 OpenAI 兼容端点。
+
+**兼容规则**：没有记录 → 继续用 `.env` 的 `MODEL_BASE_URL` / `MODEL_NAME` /
+`MODEL_API_KEY`，行为与之前一致。有记录 → 用数据库的，且**所有模型调用都真的走它**
+（分析、回复生成、记忆提案、每日整理、人格蒸馏）。
+
+**选择顺序**：标了默认的行 → 否则最早创建的一行 → 都没有则 `.env`。
+
+**缓存**：每个账号的网关构建一次并复用；保存/删除模型会让该账号的缓存失效
+（旧连接会被 `close`）。所以改完立刻生效，不用重启。
+
+**接口**：
+- `GET /api/models?user_id=` — 有效模型 + 该账号的所有配置行
+- `POST /api/models` / `PATCH /api/models/{id}` / `DELETE /api/models/{id}`
+- `POST /api/models/{id}/verify` — 真发一次 1-token 请求，回显是哪个模型应答
+
+**密钥**：与渠道同样用 `CREDENTIAL_KEY` 加密，只回后四位；**省略即不修改**，
+空串才清空。请求体字段叫 `api_credential`（存储为 `api_key`），保持 OpenAPI
+文档不含凭据形状的字段名。本地模型（如 Ollama）可以不填密钥。
+
+**注意**：`max_tokens` 留空表示用网关默认（`MEM_LLM_MAX_TOKENS`）。
+
