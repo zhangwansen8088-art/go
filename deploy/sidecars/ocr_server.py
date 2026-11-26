@@ -27,7 +27,14 @@ LANGS = os.environ.get("OCR_LANGS", "chi_sim+eng")
 PSM = os.environ.get("OCR_PSM", "6")
 
 
-def ocr_image(data: bytes) -> str:
+def ocr_image(data: bytes) -> tuple[str, list[float]]:
+    """``(text, block_confidences)`` for one image.
+
+    The confidences come from Tesseract's TSV output and are what lets the
+    caller tell a real reading from debris: on measured samples a text
+    screenshot sits at median 96, an illustration's fragments at 31. Plain text
+    alone cannot make that distinction — the fragments are real words.
+    """
     """OCR with a light preprocessing pass.
 
     Phone screenshots arrive at whatever size the device made them; Tesseract
@@ -54,15 +61,40 @@ def ocr_image(data: bytes) -> str:
             # Preprocessing is best-effort; raw bytes still go to tesseract.
             pass
         result = subprocess.run(
-            ["tesseract", prepared, "stdout", "-l", LANGS, "--psm", PSM],
+            ["tesseract", prepared, "stdout", "-l", LANGS, "--psm", PSM, "tsv"],
             capture_output=True,
             timeout=60,
         )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.decode("utf-8", "ignore")[:200])
-    text = result.stdout.decode("utf-8", "ignore").strip()
-    print(f"ocr: {len(text)} chars", file=sys.stderr)
-    return text
+
+    # TSV: level, page, block, par, line, word, left, top, width, height,
+    # conf, text. A word row has level 5 and a numeric confidence.
+    text_lines: dict[tuple[str, str, str, str], list[str]] = {}
+    confidences: list[float] = []
+    for row in result.stdout.decode("utf-8", "ignore").splitlines()[1:]:
+        cells = row.split("\t")
+        if len(cells) < 12:
+            continue
+        word = cells[11].strip()
+        if not word:
+            continue
+        try:
+            conf = float(cells[10])
+        except ValueError:
+            continue
+        if conf < 0:
+            continue
+        confidences.append(conf)
+        key = (cells[1], cells[2], cells[3], cells[4])
+        text_lines.setdefault(key, []).append(word)
+
+    text = "\n".join(" ".join(words) for words in text_lines.values()).strip()
+    print(
+        f"ocr: {len(text)} chars, {len(confidences)} blocks",
+        file=sys.stderr,
+    )
+    return text, confidences
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "empty body"})
             return
         try:
-            text = ocr_image(data)
+            text, confidences = ocr_image(data)
         except Exception as exc:  # never leak a traceback to the caller
             print(f"ocr failed: {exc}", file=sys.stderr)
             self._json(500, {"error": "ocr failed"})

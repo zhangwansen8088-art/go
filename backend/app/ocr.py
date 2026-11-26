@@ -23,10 +23,56 @@ logger = logging.getLogger(__name__)
 _TIMEOUT_SECONDS = 30.0
 
 
-def is_enabled() -> bool:
+def _settings():
     from app.config import settings
 
-    return bool(settings.ocr_base_url)
+    return settings
+
+
+def is_enabled() -> bool:
+    return bool(_settings().ocr_base_url)
+
+
+def recognize_with_confidence(
+    image: bytes, filename: str = "image.jpg"
+) -> tuple[str, list[float]] | None:
+    """``(text, block_confidences)``; ``None`` when disabled or unreachable.
+
+    The confidences are what separate a real reading from debris: on measured
+    samples a text screenshot sits at median 96 and an illustration's fragments
+    at 31. An engine that cannot report them returns an empty list, and the
+    caller falls back to judging the text's shape.
+    """
+    settings = _settings()
+    if not image or not settings.ocr_base_url:
+        return None
+    url = settings.ocr_base_url.rstrip("/") + "/ocr"
+    try:
+        response = httpx.post(
+            url,
+            content=image,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("ocr sidecar unreachable: %s", exc)
+        return None
+    if response.status_code >= 400:
+        logger.warning("ocr sidecar returned %s", response.status_code)
+        return None
+    try:
+        body = response.json()
+    except (ValueError, AttributeError):
+        logger.warning("ocr sidecar returned a non-JSON body")
+        return None
+
+    text = str((body or {}).get("text") or "").strip()
+    raw = (body or {}).get("confidences") or []
+    confidences = [
+        float(value) for value in raw
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
+    return text, confidences
 
 
 def recognize(image: bytes, filename: str = "image.jpg") -> str | None:

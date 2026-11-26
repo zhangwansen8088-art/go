@@ -151,8 +151,9 @@ def _transcribe_media(
         image = _download_media(platform, message)
         if not image:
             return None
-        text = ocr.recognize(image)
-        if not ocr_text.is_readable(text or ""):
+        result = ocr.recognize_with_confidence(image)
+        text, confidences = result if result else (None, [])
+        if not ocr_text.is_acceptable(text or "", confidences):
             # The engine returns confident marks for a picture of a face or a
             # curtain; storing those as content poisons everything downstream.
             # Keep the file, say plainly that nothing was readable.

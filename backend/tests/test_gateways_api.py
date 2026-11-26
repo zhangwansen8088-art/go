@@ -231,7 +231,11 @@ def test_image_message_is_stored_with_its_ocr_text(client, monkeypatch):
 
     monkeypatch.setattr(meta, "fetch_whatsapp_media", lambda media_id: b"jpeg-bytes")
     monkeypatch.setattr(ocr, "is_enabled", lambda: True)
-    monkeypatch.setattr(ocr, "recognize", lambda image, filename="image.jpg": "今天下雨了")
+    monkeypatch.setattr(
+        ocr,
+        "recognize_with_confidence",
+        lambda image, filename="image.jpg": ("今天下雨了", [95.0, 93.0]),
+    )
 
     response = client.post(
         "/api/gateways/whatsapp/webhook",

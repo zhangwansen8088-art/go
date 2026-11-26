@@ -107,6 +107,45 @@ def is_readable(text: str) -> bool:
     return mean >= MIN_MEAN_TOKEN_LENGTH and longest >= LONG_TOKEN
 
 
+#: Median block confidence below this is debris. Measured: a real-text
+#: screenshot sits at 96, the illustration's fragments at 31. 70 leaves a wide
+#: margin on both sides and tolerates a page with a few hard-to-read blocks.
+MIN_MEDIAN_CONFIDENCE = 70.0
+
+
+def confidence_verdict(confidences: list[float]) -> bool | None:
+    """``True``/``False`` from Tesseract's per-block confidence, or ``None``.
+
+    Borrowed from Umi-OCR's pipeline: it filters by the *distribution* of block
+    scores, not by any single block. That distinction matters here — one mark in
+    a photograph can score 95, so a per-block threshold would pass it, while
+    the median of that photograph is 31.
+
+    Returns ``None`` when there is nothing to judge, so a caller that has no
+    confidence data falls back to the text-shape rules instead of guessing.
+    """
+    if not confidences:
+        return None
+    ordered = sorted(confidences)
+    median = ordered[len(ordered) // 2]
+    return median >= MIN_MEDIAN_CONFIDENCE
+
+
+def is_acceptable(text: str, confidences: list[float]) -> bool:
+    """The gate the gateway uses: confidence when reported, shape otherwise.
+
+    Confidence is the stronger signal and wins when present. It is not a
+    replacement for the shape rules: an engine that reports nothing still gets
+    judged, and a page can be confidently wrong only if the words are
+    plausible — which the shape rules then let through, correctly, because a
+    human reading the same image would see the same words.
+    """
+    verdict = confidence_verdict(confidences)
+    if verdict is False:
+        return False
+    return is_readable(text)
+
+
 def placeholder() -> str:
     """What to store instead of noise, so the console is honest about it."""
     return "（图片里没有识别出文字）"

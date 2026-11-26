@@ -629,5 +629,26 @@
       "never_do_again": "脚本里凡是「可配置的阈值」都不要写死常量，否则无法在不改文件的前提下做告警演练。",
       "reusable": "告警脚本必须自带去重（状态文件记住上次告警内容）并在恢复时发一条；否则长期故障会变成每 5 分钟一条噪音，人就学会无视它了。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "defect",
+    "timestamp": "2026-11-26T16:26:28+08:00",
+    "task": "OCR 噪声判定改为按词长衡量（第三次修正）；同时验证 Telegram 新 token 链路",
+    "evidence": "681 passed / 1 skipped；preflight 通过；真实数据分布：截图类均词长 3.5-4.7、插画 2.3（最长 token 仅 4）、照片 2.1；线上判定 placeholder=False、真实文本=True；事件 3/16/17 已是占位符、事件 4 保留真实文本；Telegram 新 token 链路收到事件17 received=1 imported=1、pending=0、last_error=None；冒烟 /health 200、/api/auth/me 401、max-kefu 200",
+    "target": "super-agent/backend/app/ocr_text.py",
+    "trigger": "需要判断『引擎输出是不是真文本』时",
+    "generalises": true,
+    "status": "applied",
+    "task_description": "前两版按行形状判定的门限被同一张插画打败；改为按 token 词长统计：均词长≥2.8 且至少一个≥5 字符的 token 才算可读，短文本（1-2 个 token）单独按 token 自身长度判定；并把插画的完整 OCR 输出原样写进测试。另修正『占位符被判为可读』导致清理不幂等。",
+    "detours_and_failures": [
+      "连续三版门限都被同一张罗罗诺亚·索隆插画打败：它的碎片是真词（paw/eat/oxy）且占 55% 行数，所有『按行形状』的规则都过。",
+      "试过 PSM 3/5/6/7/11、旋转 90°、裁切文字区，Tesseract 都识别不出艺术字体竖排中文；甚至 PSM=4 直接 core dumped。最终确认这是引擎能力边界，调参无效。",
+      "两次被 commit-on-protected / merge-on-protected 钩子拦：钩子在 PreToolUse 读当前分支，建分支、切回、合并必须各自单独成命令。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "调分类阈值前先量真实数据的两组分布；连续两版靠猜阈值失败就该停下来统计，而不是继续微调数字。",
+      "best_practice_learned": "能打败你规则的真实样本必须原样写进测试，不要转述——本例第三次修正才把插画的完整输出嵌进用例，前两版都是因为用例是手造的所以『通过』了。"
+    }
   }
 ]

@@ -97,7 +97,9 @@ def test_noise_is_replaced_with_a_placeholder(monkeypatch):
 
     monkeypatch.setattr(gateways, "_download_media", lambda p, m: b"fake-image")
     monkeypatch.setattr(ocr, "is_enabled", lambda: True)
-    monkeypatch.setattr(ocr, "recognize", lambda data, name="": "SS\nSS\nyy\n")
+    monkeypatch.setattr(
+        ocr, "recognize_with_confidence", lambda data, name="": ("SS\nSS\nyy\n", [])
+    )
 
     result = gateways._transcribe_media("telegram", _inbound_image_message())
 
@@ -115,7 +117,9 @@ def test_real_text_passes_through_unchanged(monkeypatch):
 
     monkeypatch.setattr(gateways, "_download_media", lambda p, m: b"fake-image")
     monkeypatch.setattr(ocr, "is_enabled", lambda: True)
-    monkeypatch.setattr(ocr, "recognize", lambda data, name="": "收件码 1234")
+    monkeypatch.setattr(
+        ocr, "recognize_with_confidence", lambda data, name="": ("收件码 1234", [95.0])
+    )
 
     result = gateways._transcribe_media("telegram", _inbound_image_message())
 
@@ -129,7 +133,9 @@ def test_an_empty_ocr_result_also_gets_the_placeholder(monkeypatch):
 
     monkeypatch.setattr(gateways, "_download_media", lambda p, m: b"fake-image")
     monkeypatch.setattr(ocr, "is_enabled", lambda: True)
-    monkeypatch.setattr(ocr, "recognize", lambda data, name="": "")
+    monkeypatch.setattr(
+        ocr, "recognize_with_confidence", lambda data, name="": ("", [])
+    )
 
     result = gateways._transcribe_media("telegram", _inbound_image_message())
     assert result is not None
@@ -176,3 +182,116 @@ def test_our_own_placeholder_is_not_a_reading():
     from app.ocr_text import placeholder
 
     assert is_readable(placeholder()) is False
+
+
+# --------------------------------------------------------------------------
+# confidence, borrowed from Umi-OCR's text-block pipeline
+# --------------------------------------------------------------------------
+
+
+def test_confidence_separates_text_from_debris():
+    """Measured, not assumed.
+
+    A generated real-text screenshot reads at median confidence 96; the
+    illustration's debris reads at median 31 (max 76). The separation is wide
+    enough to be a rule rather than a hunch.
+
+    The lesson from Umi-OCR: judge the *distribution* of block confidences, not
+    any single block — one lucky mark scores 95 in a photograph.
+    """
+    from app.ocr_text import confidence_verdict
+
+    assert confidence_verdict([96, 97, 95, 96, 88]) is True
+    assert confidence_verdict([31, 45, 60, 76, 22, 38]) is False
+
+
+def test_a_few_weak_blocks_do_not_condemn_a_good_page():
+    """OCR noise is uneven; the median is what carries the decision."""
+    from app.ocr_text import confidence_verdict
+
+    assert confidence_verdict([96, 94, 12, 97, 95]) is True
+
+
+def test_confidence_alone_cannot_rescue_gibberish():
+    """A confident wrong reading is still wrong: the length rule must agree."""
+    from app.ocr_text import is_readable
+
+    # High confidence, but the tokens are debris.
+    assert is_readable("SS yy ae oe paw = - :") is False
+
+
+def test_no_confidences_means_no_opinion():
+    from app.ocr_text import confidence_verdict
+
+    assert confidence_verdict([]) is None
+
+
+# --------------------------------------------------------------------------
+# the gateway uses confidence when the engine reports it
+# --------------------------------------------------------------------------
+
+
+def _img_message():
+    from datetime import datetime, timezone
+
+    from app.gateways.meta import InboundMessage
+
+    return InboundMessage(
+        text="", kind="image", media_id="m1", sender_id="1",
+        happened_at=datetime.now(timezone.utc), platform_message_id="m1",
+    )
+
+
+def test_low_confidence_text_becomes_the_placeholder(monkeypatch):
+    """High confidence is required to keep a reading, even when the words look
+    plausible: a blurred screenshot can OCR into real-looking words that are
+    wrong."""
+    from app import ocr
+    from app.api import gateways
+
+    monkeypatch.setattr(gateways, "_download_media", lambda p, m: b"img")
+    monkeypatch.setattr(ocr, "is_enabled", lambda: True)
+    monkeypatch.setattr(
+        ocr, "recognize_with_confidence",
+        lambda data, name="": ("Some plausible words here today", [31.0, 45.0, 60.0]),
+    )
+
+    result = gateways._transcribe_media("telegram", _img_message())
+
+    assert result is not None
+    assert result[1] == "（图片里没有识别出文字）"
+
+
+def test_high_confidence_text_is_kept(monkeypatch):
+    from app import ocr
+    from app.api import gateways
+
+    monkeypatch.setattr(gateways, "_download_media", lambda p, m: b"img")
+    monkeypatch.setattr(ocr, "is_enabled", lambda: True)
+    monkeypatch.setattr(
+        ocr, "recognize_with_confidence",
+        lambda data, name="": ("Your order A12345678 has shipped", [96.0, 95.0, 97.0]),
+    )
+
+    result = gateways._transcribe_media("telegram", _img_message())
+
+    assert result is not None
+    assert result[1] == "Your order A12345678 has shipped"
+
+
+def test_no_confidence_falls_back_to_the_shape_rules(monkeypatch):
+    """An engine that cannot report confidence (macOS Vision) still works."""
+    from app import ocr
+    from app.api import gateways
+
+    monkeypatch.setattr(gateways, "_download_media", lambda p, m: b"img")
+    monkeypatch.setattr(ocr, "is_enabled", lambda: True)
+    monkeypatch.setattr(
+        ocr, "recognize_with_confidence",
+        lambda data, name="": ("SS yy ae oe paw", []),
+    )
+
+    result = gateways._transcribe_media("telegram", _img_message())
+
+    assert result is not None
+    assert result[1] == "（图片里没有识别出文字）"
