@@ -202,3 +202,39 @@ User-Agent。**不存任何提交文本**——没有密码、没有哈希、没
 按 IP 去重；登录成功后重置，下一次爆发会重新告警。需要 `NOTIFY_ENABLED=true`
 和 `NOTIFY_CHAT_ID`。发送失败不会影响登录流程本身。
 
+## 渠道接入（2026-11-26 新增）
+
+每个账号可以在控制台「接入」页保存自己的 Telegram / WhatsApp / Messenger 凭据，
+不需要登服务器改 `.env`。
+
+**兼容规则**：数据库里**没有**该平台的记录 → 继续用 `.env` 的全局值，行为与之前
+完全一致。上线不影响任何现有部署。有了记录但 `enabled=false` → 该渠道停用，
+**不会**回落到 `.env`（否则「停用」在还有全局 token 的机器上没有意义）。
+
+**加密**：所有凭据是**一个** Fernet 加密的 JSON 块，密钥在 `.env` 的
+`CREDENTIAL_KEY`（44 字符）。生成：
+
+```bash
+docker compose -f docker-compose.deploy.yml exec -T api \
+  python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+密钥丢失 = 已保存的渠道凭据无法解密，必须重填。轮换时把新旧密钥用逗号连起来
+（新的在前），停用 `CREDENTIAL_KEY` 则渠道接口拒绝保存任何东西。
+
+**接口**：
+- `GET /api/channels?user_id=` — 三个平台的有效状态（`source` 为 database/env/none）
+- `POST /api/channels` / `PATCH /api/channels/{platform}` — 保存；**省略字段即不修改**，
+  空串才清空。响应只回 `…后四位` 和 `字段名_set`，永不回值。
+- `POST /api/channels/{platform}/verify` — 真调平台，回显确认的身份
+  （`@机器人名` / 号码 / 主页名），并把结果记在行上。
+- `DELETE /api/channels/{platform}` — 删掉记录，回到 `.env` 回落。
+
+**webhook 归属**：URL 里只有平台名，所以按「恰好一个账号启用该平台」定归属；
+没有则回落 `.env` 的 `*_USER_ID`；**多个则拒绝**（返回 404），因为猜错会把 A 的
+消息投进 B 的账号。
+
+**注意**：请求体里敏感字段叫 `wa_credential` / `page_credential`，
+存储时映射为 `access_token` / `page_access_token`，目的是让 OpenAPI 文档不含
+凭据形状的字段名。
+
