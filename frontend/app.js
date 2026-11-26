@@ -2699,6 +2699,13 @@
       '<p class="hint">在其他设备上登录过、现在想让它们全部下线时用这个；本机保持登录。</p>' +
       "</section>" +
       '<section class="panel">' +
+      '<div class="panel-head"><h2>登录记录</h2>' +
+      '<span class="sub">最近 20 次，新→旧</span>' +
+      '<button id="login-history-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">看到不认识的地址或设备，说明密码可能已泄露：先改密码，再「登出其他设备」。</p>' +
+      '<div id="login-history"><div class="empty">读取中…</div></div>' +
+      "</section>" +
+      '<section class="panel">' +
       '<div class="panel-head"><h2>修改密码</h2>' +
       '<span class="sub">需要先填当前密码</span></div>' +
       '<div class="row">' +
@@ -2750,12 +2757,57 @@
 
     $("#pwd-submit").addEventListener("click", changeOwnPassword);
     $("#logout-others").addEventListener("click", logoutOtherDevices);
+    $("#login-history-refresh").addEventListener("click", loadLoginHistory);
     $("#export-submit").addEventListener("click", exportMyData);
     $("#new-user-submit").addEventListener("click", createAccount);
     $("#accounts-refresh").addEventListener("click", loadAccounts);
     $("#delete-submit").addEventListener("click", deleteMyAccount);
     loadAccounts();
     loadSystemStatus();
+    loadLoginHistory();
+  }
+
+  async function loadLoginHistory() {
+    const box = $("#login-history");
+    if (!box) return;
+    let data;
+    try {
+      data = await api(
+        "/api/auth/login-history?user_id=" +
+          encodeURIComponent(state.userId) +
+          "&limit=20"
+      );
+    } catch (err) {
+      box.innerHTML =
+        '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    const attempts = data.attempts || [];
+    if (!attempts.length) {
+      box.innerHTML = '<div class="empty">还没有登录记录。</div>';
+      return;
+    }
+    box.innerHTML = attempts
+      .map(function (a) {
+        const agent = a.user_agent || "（未提供）";
+        return (
+          '<div class="version">' +
+          '<div class="version-head">' +
+          '<span class="badge ' +
+          (a.success ? "active" : "") +
+          '">' +
+          (a.success ? "成功" : "失败") +
+          "</span>" +
+          '<span class="version-title">' + esc(a.ip || "（未知地址）") + "</span>" +
+          '<span class="event-meta">' + esc(fmtTime(a.created_at)) + "</span>" +
+          "</div>" +
+          '<div class="version-meta"><span title="' + esc(agent) + '">' +
+          esc(agent.length > 90 ? agent.slice(0, 90) + "…" : agent) +
+          "</span></div>" +
+          "</div>"
+        );
+      })
+      .join("");
   }
 
   async function loadSystemStatus() {

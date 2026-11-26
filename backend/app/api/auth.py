@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import auth, login_limits
+from app import auth, login_audit, login_limits
 from app.db import get_session
+from app.models.login_attempt import LoginAttempt
 from app.models.user import User
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -70,18 +71,48 @@ def login(
     ).scalar_one_or_none()
     # One message for both cases: "no such email" and "wrong password" must not
     # be distinguishable to someone guessing.
+    submitted = body.email.strip().lower()
     if user is None:
         # Same work as a wrong password: existence must not leak through timing.
         auth.verify_password(body.password, auth.timing_decoy_hash())
         login_limits.record_failure(client)
+        # Recorded with no user id: the HTTP answer hides whether the account
+        # exists, and this row is the one place that does not.
+        login_audit.record(
+            session,
+            user_id=None,
+            email=submitted,
+            success=False,
+            ip=client,
+            user_agent=request.headers.get("user-agent"),
+        )
+        session.commit()
         raise HTTPException(status_code=401, detail="email or password is wrong")
     if not auth.verify_password(body.password, user.password_hash):
         login_limits.record_failure(client)
+        login_audit.record(
+            session,
+            user_id=user.id,
+            email=submitted,
+            success=False,
+            ip=client,
+            user_agent=request.headers.get("user-agent"),
+        )
+        session.commit()
         raise HTTPException(status_code=401, detail="email or password is wrong")
 
     login_limits.clear(client)
+    login_audit.record(
+        session,
+        user_id=user.id,
+        email=submitted,
+        success=True,
+        ip=client,
+        user_agent=request.headers.get("user-agent"),
+    )
     token = auth.issue_session(user.id, user.session_version)
     _set_session_cookie(response, request, token)
+    session.commit()
     return {"user_id": user.id, "email": user.email}
 
 
@@ -161,3 +192,42 @@ def me(request: Request, session: Session = Depends(get_session)) -> dict[str, o
     if user is None:
         raise HTTPException(status_code=401, detail="not signed in")
     return {"user_id": user.id, "email": user.email}
+
+
+@router.get("/login-history")
+def login_history(
+    user_id: int,
+    request: Request,
+    limit: int = 20,
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """This account's recent sign-in attempts, newest first.
+
+    Requires a login and is scoped to the caller: the history of one account is
+    exactly what an attacker would want to read, so another account's is a 404
+    rather than a 403.
+    """
+    caller = auth.require_user(request)
+    if user_id != caller:
+        raise HTTPException(status_code=404, detail="no such account")
+
+    capped = max(1, min(limit, 100))
+    rows = session.execute(
+        select(LoginAttempt)
+        .where(LoginAttempt.user_id == user_id)
+        .order_by(LoginAttempt.id.desc())
+        .limit(capped)
+    ).scalars().all()
+    return {
+        "user_id": user_id,
+        "attempts": [
+            {
+                "id": row.id,
+                "success": row.success,
+                "ip": row.ip,
+                "user_agent": row.user_agent,
+                "created_at": row.created_at,
+            }
+            for row in rows
+        ],
+    }
