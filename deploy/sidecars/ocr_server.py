@@ -133,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
             print(f"ocr failed: {exc}", file=sys.stderr)
             self._json(500, {"error": "ocr failed"})
             return
-        self._json(200, {"text": text})
+        self._json(200, {"text": text, "confidences": confidences})
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("ocr: " + fmt % args + "\n")
