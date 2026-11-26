@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import auth
 from app.api.auth import router as auth_router
+from app.api.channels import router as channels_router
 from app.api.contacts import router as contacts_router
 from app.api.conversations import router as conversations_router
 from app.api.data_sources import router as data_sources_router
@@ -207,6 +208,7 @@ def create_app() -> FastAPI:
     app.include_router(export_router)
     app.include_router(system_status_router)
     app.include_router(auth_router)
+    app.include_router(channels_router)
 
     @app.get("/health")
     def health() -> dict[str, str]:

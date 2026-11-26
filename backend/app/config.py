@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     #: disables quiet hours; the window may wrap past midnight.
     auto_reply_quiet_start: int = 22
     auto_reply_quiet_end: int = 8
+    #: Encrypts channel credentials stored in the database. A Fernet key
+    #: (32 url-safe base64 bytes); comma-separate to rotate (new,old). Unset
+    #: means the channels API refuses to store anything, which is the right
+    #: default for a deployment that keeps its tokens in .env.
+    credential_key: str | None = None
     #: Video reading sidecar. Unset means videos are stored and described but
     #: never parsed — frame extraction saturates a small box's cores, so it is
     #: a separate switch an operator turns on deliberately.
