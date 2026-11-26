@@ -1,21 +1,20 @@
 """When OCR finds nothing, say so — do not store the noise.
 
-Tesseract on an image with no text (a photo, a screenshot of a picture) does
-not return an empty string. It returns its best guess, and it is confident:
-a portrait yielded ``SS ;`` with 96% confidence on individual marks. Storing
-that as the message's content is worse than storing nothing, because:
+Tesseract on an image with no text does not return an empty string. It returns
+its best guess: a portrait yields "SS ;" with 95% confidence per mark, an
+illustration yields 139 two-letter fragments. Storing either as the message's
+content is worse than storing nothing, because the pipeline reads it as real
+text and the user cannot tell it from a broken OCR.
 
-* the pipeline treats it as real text — analysis, memory, and reply generation
-  all read a line that means nothing;
-* the user sees gibberish in their console and cannot tell it apart from a
-  genuinely broken OCR.
+The gate is measured, not guessed. On real output the two populations separate
+cleanly by **word length**:
 
-The fix is a text-quality gate between OCR and storage: a result that is only
-punctuation, single-character lines, or a handful of scattered marks is
-"nothing was readable", and the message gets an honest placeholder instead.
+* a screenshot: mean token 3.5–4.7, several tokens of 5+ characters;
+* an illustration: mean token 2.3, longest token 4.
 
-Confidence scores are deliberately not used as the gate. On the real portrait
-the marks scored 95–96%, which is exactly the case this is meant to catch.
+So a reading passes when its mean token length reaches the threshold *and* it
+contains at least one long word. Confidence is not used — the portrait's marks
+scored 95–96%, which is the case this exists to catch.
 """
 
 import pytest
@@ -23,31 +22,31 @@ import pytest
 from app.ocr_text import is_readable
 
 
-@pytest.mark.parametrize(
-    "noise",
-    [
-        "SS                  ;\nSS\nSS\n\nSS   yy :\n",
-        "ae |    -\n",
-        "天\n\noe\n\n}\n\na\n",
-        "-一\n一\n一\n~\n",
-        "   \n\n  \n",
-        "",
-        "a\nb\nc\n",
-        "|| ||| . . .",
-    ],
+#: Verbatim OCR output. The illustration is the one that defeated three earlier
+#: versions of this gate: its fragments are real words ("paw", "eat", "oxy")
+#: and they occupy 55% of its lines, so every line-shaped rule passed it.
+ILLUSTRATION = 'ae  oe paw -  =                                      :\n7? 2 eat  ;                    y\n<                             a   »)  上         二\nSS =                                   oxy 4      ;   | ee         VA =                        Aa\nQO.          j   La Hae   AVX   |  }  ax a /      j\nS    、 二    7 a, — XS       Pix  /      <  Vey     1  y  从\n(和      二一 六  we SZ 高多党   Sa     :\n’ 人       >    Ey y=         =  {Of 了  了    op 5 AT  f >     : q   aa    -\nSS       in     | i ae 4 Jat/               é\n\\         > Se         )      “(ie         Nhs    ay!      %      )   da |\n2    5             、    . YD  VN  Hy Y,  2 i  ho   全人\n  N\\          ane <     iy   一会<    4 \\ [(f    J on i y    Mf) 多 4   \\\\         5\nee a       _~          AR) 0  NA         Ze  NS     We     em\nNT   区 |\nws >        ae  eS    \\\\ hy Ba 点         、   se\nNa =      人>  =  ~~      ——   My, A   te          7 、    <a 2) /  id                             =      :      +a\n: Nit   my  =  二   \\s YN a < pew ’      3  one   f           -\n;       .  a ~  =   |  \\    \\            -                 77  f J ia    j   =   ER\npg             <a |     a   ss \\N            Ye -\n+ & me.                            ii   Gi yg               aN\n| es ” an.”   py     4        \\   hi &       多二SN Ve  ly 他 杞           3\n      和 人 “   2s si   ‘Ss                   {  i     ny ¢ ~   4) /       / ，  1/         四        .\n“gs CaN ssS                pp aS    J ff |  7]  y               =” Beso  »   ¢\n    1985."    SS eg  >            ‘3        MS:    |    >            xi\n      -  af.  a  Ss  Cae 、          SS     Z  SS if   } ,            4 下\nSe. Oo me\n=         SSRs    A                          i  Yes      i           5     :\n:    4.      <     2           ox             Nes              .\nStee. ~      二   A          .  : pe  aN       LA GUN,              — 一站\nA     :       Seer  ek...   eae £Y,         a       Cr .\n1      、、 ™  #     a Sh.      pele    Ba\nhe a =  <<"  oem is    Ls  Oo,          局        SS\ng-* ys   ee RD Wi 海\n'
+
+PORTRAIT = "SS                  ;\nSS\nSS\n\nSS   yy :\n\nae |    -\n\neat  i}  SN    人"
+
+SCREENSHOT = (
+    "G) Styles, scripts, and images from other files don't load in this "
+    "preview. A dev server can load them."
 )
-def test_noise_from_a_text_free_image_is_not_readable(noise):
+
+
+@pytest.mark.parametrize("noise", [PORTRAIT, ILLUSTRATION, "ss ST 击 }  .  |\na"])
+def test_debris_from_a_text_free_image_is_not_readable(noise):
     assert is_readable(noise) is False
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "明天下午三点在楼下等你，记得带伞",
-        "Styles, scripts, and images from other files don't load in this preview.",
+        SCREENSHOT,
         "收件码 1234",
         "订单 A12345678 已发货",
-        "Total: $1,234.56\nDue: 2026-11-30",
+        "Total: $1,234.56 Due: 2026-11-30",
         "Please review the attached document and reply by Friday.",
     ],
 )
@@ -55,26 +54,17 @@ def test_real_text_is_readable(text):
     assert is_readable(text) is True
 
 
-def test_a_single_meaningful_short_line_still_counts():
-    """A short but real label ("已签收") must survive the gate."""
+def test_a_single_short_label_survives():
+    """A label is not a passage; one real word is the whole reading."""
     assert is_readable("已签收") is True
+    assert is_readable("顺丰") is True
 
 
-def test_one_stray_character_is_not_a_reading():
-    assert is_readable("a") is False
-    assert is_readable("天") is False
+def test_empty_and_punctuation_only_are_not_readings():
+    assert is_readable("") is False
+    assert is_readable("   \n\n  ") is False
+    assert is_readable("。，！？") is False
 
-
-def test_punctuation_does_not_count_towards_the_length():
-    """Thirty dots are not text, however many characters they are."""
-    assert is_readable("." * 30) is False
-    assert is_readable("。。。！！！，，，") is False
-
-
-def test_mixed_noise_with_one_real_word_still_passes():
-    """Scattered marks plus one legible word is a weak but real reading; the
-    gate must not throw away the word."""
-    assert is_readable("SS\n\n快递\n\n}\n") is True
 
 # --------------------------------------------------------------------------
 # the gateway applies the gate

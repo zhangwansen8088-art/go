@@ -1,17 +1,31 @@
 """Is an OCR result a real reading, or the engine guessing at a picture?
 
 Tesseract never says "there is no text here". Given a portrait it returns a
-handful of marks with high confidence, and storing those as the message's
-content poisons everything downstream: analysis, memory and replies all treat
-it as something a person wrote.
+handful of marks with high confidence; given an illustration it returns a wall
+of two-letter fragments. Storing either as the message's content poisons
+everything downstream — analysis, memory and replies all treat it as something
+a person wrote.
 
-The gate below is deliberately crude and explainable. It looks for *letters* —
-CJK characters, Latin letters, digits — and asks whether there are enough of
-them, in a line long enough to be a word rather than a mark. Confidence is not
-used: on the portrait that motivated this the marks scored 95–96%, so a
-confidence threshold would have passed exactly the case it was meant to block.
+The discriminating signal is **word length**, measured on real output rather
+than guessed:
 
-Erring towards "not readable" is the safe direction. A missed line costs the
+===============  ===========  ==================
+                 mean token   tokens 5+ chars
+===============  ===========  ==================
+a screenshot     3.5 – 4.7    5 – 9
+an illustration  2.3          0
+===============  ===========  ==================
+
+Real writing is made of words; a texture is made of marks. So a reading passes
+when its mean token length reaches :data:`MIN_MEAN_TOKEN_LENGTH` **and** it has
+at least one token of :data:`LONG_TOKEN` characters or more. Both checks matter:
+a page of "the of and to is" would clear the mean but has no long word, and a
+single lucky long word does not rescue a wall of fragments.
+
+Confidence is deliberately not used. On the portrait that started this the
+marks scored 95–96%, which is exactly the case being caught.
+
+Erring towards "not readable" is the safe direction: a missed line costs the
 user nothing they cannot get by opening the picture; a stored line of noise
 costs them trust in everything the console shows.
 """
@@ -21,7 +35,7 @@ from __future__ import annotations
 import re
 
 #: Characters that carry meaning: CJK ideographs, Latin letters (any script),
-#: and digits. Punctuation, symbols and arrows are not text on their own.
+#: and digits. Everything else is a separator for the purposes of counting.
 _MEANINGFUL = re.compile(
     r"[一-鿿"          # CJK unified ideographs
     r"㐀-䶿"           # CJK extension A
@@ -31,102 +45,62 @@ _MEANINGFUL = re.compile(
     r"0-9]"
 )
 
-#: A line needs at least this many meaningful characters to count as a line of
-#: text rather than a stray mark. Two is enough for "已签收" or "OK"; one is
-#: never enough, because every font has characters that look like noise.
-MIN_LINE_CHARS = 2
+_CJK_CHAR = re.compile(r"[一-鿿㐀-䶿぀-ヿ가-힯]")
 
-#: A line that is nothing but one short token repeated — "SS", "yy", "||", or
-#: the same mark over and over — is the shape a texture produces, not a word.
-# Requires at least one repetition: "\\1+" not "\\1*", or every
-# two-character line would match with an empty tail.
-_REPEATED_TOKEN = re.compile(r"^(.{1,2})\1+$")
+#: Tokens shorter than this are separators' leftovers, not words — but they are
+#: kept for the mean, because a wall of them is exactly the signature of noise.
+_MIN_TOKEN = 2
 
-#: Letters that only appear as OCR debris on a picture: a bare capital pair
-#: ("SS", "SE", "ST") is far more often a highlight edge than a word.
-_DEBRIS_PAIR = re.compile(r"^[A-Z]{2}$")
+#: Mean token length that separates text from debris. Measured: real readings
+#: sit at 3.5 and above, the illustration at 2.3. 2.8 leaves room on both sides.
+MIN_MEAN_TOKEN_LENGTH = 2.8
 
-_CJK = re.compile(r"[一-鿿㐀-䶿぀-ヿ가-힯]")
+#: A real reading contains at least one word this long. In 139 noise tokens the
+#: longest was four characters; every real sample had five or more.
+LONG_TOKEN = 5
 
-
-def _meaningful_chars(line: str) -> str:
-    return "".join(_MEANINGFUL.findall(line))
+#: Below this many tokens the mean is too noisy to trust — a single long word
+#: should not carry a mostly-empty page, and a two-character result should not
+#: be judged at all.
+MIN_TOKENS = 3
 
 
-def _line_is_wordlike(line: str) -> bool:
-    """Does this line look like a word, rather than scattered marks?
-
-    Judged on the **original** line, not on its meaningful characters merged
-    together: "SS   yy :" merges to "SSyy", which looks like a word but is two
-    two-letter fragments with a gap between them — exactly the pattern a
-    highlight edge or a curtain fold produces.
-
-    A line is wordlike when it has one contiguous run of meaningful characters
-    that passes the length bar on its own. Two short runs separated by
-    whitespace or punctuation are not a word, however many characters they add
-    up to.
-    """
-    run = _longest_run(line)
-    if len(run) < MIN_LINE_CHARS:
-        return False
-    if _REPEATED_TOKEN.match(run):
-        return False
-    if _DEBRIS_PAIR.match(run):
-        return False
-    if _CJK.search(run):
-        return True
-    return len(run) >= 3
+def _tokens(text: str) -> list[str]:
+    """Runs of meaningful characters, in order."""
+    return [t for t in re.split(r"[^" + _MEANINGFUL.pattern[1:-1] + r"]+", text) if len(t) >= _MIN_TOKEN]
 
 
-def _longest_run(line: str) -> str:
-    """The longest unbroken stretch of meaningful characters in ``line``."""
-    best = ""
-    current = []
-    for char in line:
-        if _MEANINGFUL.match(char):
-            current.append(char)
-        else:
-            if len(current) > len(best):
-                best = "".join(current)
-            current = []
-    if len(current) > len(best):
-        best = "".join(current)
-    return best
-
-
-#: In a genuine reading, most non-empty lines carry words. In noise, most lines
-#: are debris with the occasional accidental word ("eat", "SN") among them, so
-#: a single lucky line is not enough — the file as a whole has to look like text.
-MIN_WORDLIKE_SHARE = 0.5
+def _stats(text: str) -> tuple[int, float, int]:
+    """``(token count, mean length, longest length)``."""
+    tokens = _tokens(text)
+    if not tokens:
+        return 0, 0.0, 0
+    return len(tokens), sum(len(t) for t in tokens) / len(tokens), max(len(t) for t in tokens)
 
 
 def is_readable(text: str) -> bool:
-    """True when ``text`` is worth storing as the image's content.
-
-    Two conditions, both about the text as a whole rather than one lucky line:
-
-    * **At least one wordlike line.** See :func:`_line_is_wordlike` — CJK at two
-      characters, Latin at three, never a repeated token ("SS", "yy") and never
-      a bare capital pair.
-    * **Wordlike lines are at least half the non-empty lines.** Noise does throw
-      up the occasional real word ("eat", "人") among its debris; requiring a
-      majority is what separates "text with OCR errors" from "a picture the
-      engine tried to read".
-
-    The single-label case still passes: "已签收" on its own is one wordlike line
-    and zero others, so its share is 100%.
-    """
+    """True when ``text`` is worth storing as the image's content."""
     if not text or not text.strip():
         return False
 
-    lines = [line for line in text.splitlines() if _meaningful_chars(line)]
-    if not lines:
+    tokens = _tokens(text)
+    if not tokens:
         return False
 
-    wordlike = [line for line in lines if _line_is_wordlike(line)]
-    if not wordlike:
-        return False
-    return len(wordlike) / len(lines) >= MIN_WORDLIKE_SHARE
+    # One or two tokens is a label, not a passage ("已签收", "收件码 1234").
+    # Judge it on the tokens themselves: nothing here is a fragment wall, so a
+    # single word of real length is worth keeping.
+    if len(tokens) < MIN_TOKENS:
+        # CJK is dense: "顺丰" is a whole word in two characters. Latin needs
+        # three ("OK" is a word too, but two random capitals are the most
+        # common artifact there is, and the loss is negligible.)
+        return any(
+            len(t) >= 2 and _CJK_CHAR.search(t) or len(t) >= 3
+            for t in tokens
+        )
+
+    count, mean, longest = _stats(text)
+    return mean >= MIN_MEAN_TOKEN_LENGTH and longest >= LONG_TOKEN
 
 
 def placeholder() -> str:
