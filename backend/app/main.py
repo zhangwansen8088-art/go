@@ -79,7 +79,20 @@ def _configure_logging() -> None:
 
 #: Routes that must work without a session: login/logout, and the platform
 #: webhooks, which authenticate with their own signature.
-_PUBLIC_API_PREFIXES = ("/api/auth/login", "/api/auth/logout", "/api/gateways/")
+#:
+#: Exact paths, not prefixes. A prefix would also publish every route that
+#: merely starts with the same characters — ``/api/auth/login-history`` is
+#: exactly that shape, and a prefix match would have served one account's
+#: sign-in history to anyone who asked.
+_PUBLIC_API_PATHS = frozenset({"/api/auth/login", "/api/auth/logout"})
+#: Genuine prefixes, where everything below them is public by design.
+_PUBLIC_API_PREFIXES = ("/api/gateways/",)
+
+
+def _is_public(path: str) -> bool:
+    if path in _PUBLIC_API_PATHS:
+        return True
+    return any(path.startswith(prefix) for prefix in _PUBLIC_API_PREFIXES)
 
 
 def _install_auth_guard(app: FastAPI) -> None:
@@ -88,7 +101,7 @@ def _install_auth_guard(app: FastAPI) -> None:
         path = request.url.path
         if not path.startswith("/api/"):
             return await call_next(request)
-        if any(path.startswith(prefix) for prefix in _PUBLIC_API_PREFIXES):
+        if _is_public(path):
             return await call_next(request)
 
         user_id = auth.session_user_id(request)
