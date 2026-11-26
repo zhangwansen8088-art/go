@@ -143,3 +143,32 @@ curl https://max-kefu.com/                           # 200（客服回归）
   `[视频] （画面与音频都没能识读出内容）`，不影响入库。不设 `VIDEO_BASE_URL`
   时视频照常存档并写占位文本，**不解码**。改完重建 `api video`
 
+## 备份覆盖范围（2026-11-26 更新）
+
+每小时第 7 分跑 `super-agent-backup.sh`，现在覆盖两类源，**各自独立失败域**：
+
+| 源 | 方式 | 本机 | 异地 |
+|---|---|---|---|
+| PostgreSQL | `pg_dump` gzip，保留 48 份 | `~/super-agent-backups/` | 同目录名，`--delete` 跟随轮转 |
+| 媒体原件 | 卷 `super-agent_mediadata` 增量 `rsync` 快照 | `~/super-agent-media/` | 同目录名 |
+
+媒体同步失败只记 `WARN`，不让数据库备份被判为失败；反之亦然。
+媒体卷为空时不产生噪音，日志记 `0 files`。
+
+**注意**：脚本必须由 cron 的 `ubuntu` 身份运行。用 `sudo` 手动跑会因 root 没有
+对应的 `known_hosts` 而报 `Host key verification failed`——这不是脚本问题。
+
+## 用量面板的预估金额
+
+控制台「用量」页能显示预估花费，需要 `.env` 里两个单价：
+
+```bash
+MODEL_INPUT_PRICE_PER_M=0.30
+MODEL_OUTPUT_PRICE_PER_M=1.20
+MODEL_PRICE_CURRENCY=USD
+```
+
+价格只用于**显示估算**，不参与任何计费。DeepSeek 官方分高峰/空闲两档
+（高峰为北京时间工作日 9–12、14–18），这里取高峰期价，避免低估。
+改价格后重建 `api` 即可，不必动 `worker`/`relay`。
+
