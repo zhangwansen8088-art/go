@@ -17,6 +17,10 @@ dependencies = [
     # S3-compatible object storage for media originals (app/media_store.py).
     # Only imported when MEDIA_* is configured; the console works without it.
     "boto3>=1.35",
+    # Fernet (AEAD) for channel credentials stored in the database. Rolling our
+    # own with hashlib/hmac was considered and rejected: a nonce mistake there
+    # degrades silently, which is the worst failure mode for stored secrets.
+    "cryptography>=43",
     # Persona distillation reuses the mem-persona algorithm layer (extract /
     # validate / merge). It is a sibling checkout, installed as an editable
     # path dependency so both projects can evolve independently.

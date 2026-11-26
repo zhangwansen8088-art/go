@@ -292,6 +292,10 @@
       renderContactsView();
       return;
     }
+    if (state.view === "channels") {
+      renderChannelsView();
+      return;
+    }
     if (state.view === "account") {
       renderAccountView();
       return;
@@ -312,6 +316,211 @@
       tab.classList.toggle("active", tab.dataset.view === view)
     );
     render();
+  }
+
+
+  /* ---------- channels view ---------- */
+
+  var CHANNEL_FIELDS = {
+    telegram: [
+      { name: "bot_token", label: "Bot Token", secret: true,
+        hint: "BotFather 给的完整 token，形如 123456:AAH…" },
+      { name: "secret_token", label: "Webhook Secret", secret: true,
+        hint: "setWebhook 时用的 secret_token，用来验签" },
+    ],
+    whatsapp: [
+      { name: "phone_number_id", label: "Phone Number ID", secret: false,
+        hint: "Meta 后台的号码 ID（不是手机号）" },
+      { name: "wa_credential", label: "Access Token", secret: true,
+        hint: "系统用户永久 token 或临时 token" },
+      { name: "app_secret", label: "App Secret", secret: true,
+        hint: "App 设置页的密钥，用来验签" },
+      { name: "verify_token", label: "Verify Token", secret: true,
+        hint: "你自己定的字符串，订阅时填同一个" },
+    ],
+    facebook: [
+      { name: "page_credential", label: "Page Access Token", secret: true,
+        hint: "主页的访问 token" },
+      { name: "app_secret", label: "App Secret", secret: true,
+        hint: "App 设置页的密钥，用来验签" },
+      { name: "verify_token", label: "Verify Token", secret: true,
+        hint: "你自己定的字符串，订阅时填同一个" },
+    ],
+  };
+
+  var PLATFORM_LABEL = {
+    telegram: "Telegram",
+    whatsapp: "WhatsApp",
+    facebook: "Messenger",
+  };
+
+  function renderChannelsView() {
+    stopAllTimers();
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>接入</h2>' +
+      '<span class="sub">每个账号可以接入自己的机器人；没配的继续用服务器上的全局值</span>' +
+      '<button id="channels-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">密钥只在保存时提交一次，之后只显示后四位。' +
+      "「验证」会真的调用平台接口，告诉你连的是哪个机器人，而不是只回一句“已保存”。</p>" +
+      '<div id="channels-body"><div class="empty">读取中…</div></div>' +
+      "</section>";
+
+    $("#channels-refresh").addEventListener("click", loadChannels);
+    loadChannels();
+  }
+
+  async function loadChannels() {
+    if (!requireUserId()) return;
+    const box = $("#channels-body");
+    if (!box) return;
+    let rows;
+    try {
+      rows = await api("/api/channels?user_id=" + encodeURIComponent(state.userId));
+    } catch (err) {
+      box.innerHTML =
+        '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+    box.innerHTML = rows.map(renderChannelCard).join("");
+    rows.forEach(function (c) {
+      bindChannelCard(c);
+    });
+  }
+
+  function renderChannelCard(c) {
+    const platform = c.platform;
+    const label = PLATFORM_LABEL[platform] || platform;
+    const sourceText =
+      c.source === "database" ? "使用这里保存的配置"
+      : c.source === "env" ? "使用服务器全局配置"
+      : "未配置";
+    const statusText = c.configured ? "可用" : "不可用";
+    const verified = c.verified_at
+      ? (c.last_verify_ok ? "上次验证成功" : "上次验证失败") +
+        " · " + esc(fmtTime(c.verified_at)) +
+        (c.last_verify_detail ? " · " + esc(c.last_verify_detail) : "")
+      : "还没有验证过";
+
+    const fields = (CHANNEL_FIELDS[platform] || [])
+      .map(function (f) {
+        const stored = c[f.name + "_set"] || c[f.name];
+        const hintValue = c[f.name + "_hint"] || (typeof c[f.name] === "string" ? c[f.name] : null);
+        return (
+          '<div class="field"><label for="ch-' + esc(platform) + "-" + esc(f.name) + '">' +
+          esc(f.label) +
+          (stored ? ' <span class="event-meta">（已保存：' + esc(hintValue || "已设置") + "）</span>" : "") +
+          "</label>" +
+          '<input id="ch-' + esc(platform) + "-" + esc(f.name) + '" type="' +
+          (f.secret ? "password" : "text") +
+          '" autocomplete="off" placeholder="' + esc(stored ? "留空表示不修改" : f.hint) + '" />' +
+          "</div>"
+        );
+      })
+      .join("");
+
+    return (
+      '<article class="version" data-channel="' + esc(platform) + '">' +
+      '<div class="version-head">' +
+      '<span class="version-title">' + esc(label) + "</span>" +
+      '<span class="badge ' + (c.configured ? "active" : "") + '">' + statusText + "</span>" +
+      '<span class="event-meta">' + esc(sourceText) + "</span>" +
+      "</div>" +
+      '<div class="version-meta"><span>' + verified + "</span></div>" +
+      '<div class="row">' + fields + "</div>" +
+      '<div class="action-bar">' +
+      '<button class="btn primary" type="button" data-ch-save="' + esc(platform) + '">保存</button>' +
+      '<button class="btn" type="button" data-ch-verify="' + esc(platform) + '">验证</button>' +
+      (c.enabled === false
+        ? '<button class="btn" type="button" data-ch-enable="' + esc(platform) + '">启用</button>'
+        : c.enabled === true
+        ? '<button class="btn ghost danger" type="button" data-ch-disable="' + esc(platform) + '">停用</button>'
+        : "") +
+      '<span class="msg" id="ch-' + esc(platform) + '-msg"></span>' +
+      "</div>" +
+      "</article>"
+    );
+  }
+
+  function bindChannelCard(c) {
+    const platform = c.platform;
+    const save = $('[data-ch-save="' + platform + '"]');
+    const verify = $('[data-ch-verify="' + platform + '"]');
+    if (save) save.addEventListener("click", function () { saveChannel(platform); });
+    if (verify) verify.addEventListener("click", function () { verifyChannel(platform); });
+    const enable = $('[data-ch-enable="' + platform + '"]');
+    if (enable) enable.addEventListener("click", function () { setChannelEnabled(platform, true); });
+    const disable = $('[data-ch-disable="' + platform + '"]');
+    if (disable) disable.addEventListener("click", function () { setChannelEnabled(platform, false); });
+  }
+
+  async function saveChannel(platform) {
+    if (!requireUserId()) return;
+    const body = { user_id: Number(state.userId), platform: platform };
+    (CHANNEL_FIELDS[platform] || []).forEach(function (f) {
+      const input = $("#ch-" + platform + "-" + f.name);
+      if (!input) return;
+      const value = input.value.trim();
+      // An empty box means "leave what is stored alone" — that is what makes
+      // saving a toggle, or re-saving the form, unable to wipe a token.
+      if (value) body[f.name] = value;
+    });
+
+    const existing = await channelsCurrent();
+    const found = existing.find(function (c) { return c.platform === platform; });
+    const method = found && found.source === "database" ? "PATCH" : "POST";
+    const path = method === "PATCH"
+      ? "/api/channels/" + platform + "?user_id=" + encodeURIComponent(state.userId)
+      : "/api/channels?user_id=" + encodeURIComponent(state.userId);
+
+    try {
+      await api(path, { method: method, json: body });
+      setMsg("ch-" + platform + "-msg", "已保存。建议点「验证」确认能连上。", "success");
+      loadChannels();
+    } catch (err) {
+      setMsg("ch-" + platform + "-msg", "保存失败：" + err.message, "error");
+    }
+  }
+
+  async function channelsCurrent() {
+    try {
+      return await api("/api/channels?user_id=" + encodeURIComponent(state.userId));
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function verifyChannel(platform) {
+    if (!requireUserId()) return;
+    setMsg("ch-" + platform + "-msg", "验证中…", "info");
+    try {
+      const result = await api(
+        "/api/channels/" + platform + "/verify?user_id=" + encodeURIComponent(state.userId),
+        { method: "POST" }
+      );
+      setMsg(
+        "ch-" + platform + "-msg",
+        (result.ok ? "✓ " : "✗ ") + result.detail,
+        result.ok ? "success" : "error"
+      );
+      // The card reloads so the stored verification time matches the message.
+      setTimeout(loadChannels, 1200);
+    } catch (err) {
+      setMsg("ch-" + platform + "-msg", "验证失败：" + err.message, "error");
+    }
+  }
+
+  async function setChannelEnabled(platform, enabled) {
+    if (!requireUserId()) return;
+    try {
+      await api(
+        "/api/channels/" + platform + "?user_id=" + encodeURIComponent(state.userId),
+        { method: "PATCH", json: { user_id: Number(state.userId), enabled: enabled } }
+      );
+      loadChannels();
+    } catch (err) {
+      showBanner("操作失败：" + err.message, "error", false);
+    }
   }
 
   /* ---------- events view ---------- */

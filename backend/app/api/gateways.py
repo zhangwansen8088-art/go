@@ -63,38 +63,38 @@ def _settings():
     return settings
 
 
-def _platform(platform: str) -> dict[str, object]:
-    """Config for one platform; 404 when it is not configured at all."""
+def _platform(platform: str, session: Session | None = None) -> dict[str, object]:
+    """Effective config for one platform; 404 when nothing is configured.
+
+    The credentials come from :func:`app.channels.effective`, which reads the
+    owning account's row when there is one and `.env` otherwise. Before this
+    existed the values were read straight from settings; the shape of the
+    returned dict is unchanged so every caller keeps working.
+    """
     if platform not in _PLATFORMS:
         raise HTTPException(status_code=404, detail="unknown gateway")
+
+    from app import channels
+
     settings = _settings()
-    if platform == "whatsapp":
-        conf = {
-            "kind": "meta",
-            "app_secret": settings.whatsapp_app_secret,
-            "verify_token": settings.whatsapp_verify_token,
-            "user_id": settings.whatsapp_user_id,
-            "source_id": settings.whatsapp_source_id,
-        }
-        ready = bool(conf["app_secret"] and conf["verify_token"])
-    elif platform == "facebook":
-        conf = {
-            "kind": "meta",
-            "app_secret": settings.facebook_app_secret,
-            "verify_token": settings.facebook_verify_token,
-            "user_id": settings.facebook_user_id,
-            "source_id": settings.facebook_source_id,
-        }
-        ready = bool(conf["app_secret"] and conf["verify_token"])
-    else:  # telegram
-        conf = {
-            "kind": "telegram",
-            "app_secret": None,
-            "verify_token": settings.telegram_secret_token,
-            "user_id": settings.telegram_user_id,
-            "source_id": settings.telegram_source_id,
-        }
-        ready = bool(settings.telegram_bot_token and settings.telegram_secret_token)
+    channel = (
+        channels.effective(session, None, platform, settings)
+        if session is None
+        else channels.effective_for_webhook(session, platform, settings)
+    )
+    kind = "telegram" if platform == "telegram" else "meta"
+    conf = {
+        "kind": kind,
+        "app_secret": channel.fields.get("app_secret"),
+        "verify_token": channel.fields.get("secret_token")
+        if platform == "telegram"
+        else channel.fields.get("verify_token"),
+        "user_id": channel.user_id,
+        "source_id": channel.source_id or getattr(
+            settings, channels.ENV_SOURCE[platform], None
+        ),
+    }
+    ready = channel.configured
     if not ready:
         raise HTTPException(status_code=404, detail="gateway not configured")
     return conf
@@ -179,9 +179,10 @@ def verify_webhook(
     hub_mode: str | None = None,
     hub_verify_token: str | None = None,
     hub_challenge: str | None = None,
+    session: Session = Depends(get_session),
 ) -> str:
     """Meta's subscription handshake: echo the challenge, or 403."""
-    conf = _platform(platform)
+    conf = _platform(platform, session)
     if conf["kind"] != "meta":
         # Telegram registers its webhook with setWebhook; there is no GET
         # handshake to answer.
@@ -204,7 +205,7 @@ async def receive_webhook(
     session: Session = Depends(get_session),
 ) -> dict[str, int]:
     """Accept a delivery: verify the signature, store new messages, queue them."""
-    conf = _platform(platform)
+    conf = _platform(platform, session)
     raw = await request.body()
     if conf["kind"] == "telegram":
         from app.gateways import telegram

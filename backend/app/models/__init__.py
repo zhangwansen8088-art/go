@@ -40,3 +40,4 @@ __all__ = [
 from app.models.contact import Contact, ContactAccount  # noqa: E402,F401
 from app.models.outbound_message import OutboundMessage  # noqa: E402,F401
 from app.models.login_attempt import LoginAttempt  # noqa: E402,F401
+from app.models.channel_config import ChannelConfig  # noqa: E402,F401
