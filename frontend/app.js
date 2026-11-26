@@ -292,6 +292,10 @@
       renderContactsView();
       return;
     }
+    if (state.view === "evaluation") {
+      renderEvaluationView();
+      return;
+    }
     if (state.view === "channels") {
       renderChannelsView();
       return;
@@ -726,6 +730,75 @@
     }
     return '<a class="btn small" href="' + src + '" target="_blank" rel="noopener">' +
       "查看原文件</a>";
+  }
+
+
+  /* ---------- evaluation view ---------- */
+
+  var SAMPLE_LABEL = {
+    none: "还没有人评过，暂时没有比率可看",
+    insufficient: "样本太少，比率只作参考",
+    ok: "",
+  };
+
+  function renderEvaluationView() {
+    stopAllTimers();
+    $("#app").innerHTML =
+      '<section class="panel">' +
+      '<div class="panel-head"><h2>回复质量</h2>' +
+      '<span class="sub">只看你对草稿的处理：接受、修改、拒绝</span>' +
+      '<button id="eval-refresh" class="btn small" type="button">刷新</button></div>' +
+      '<p class="hint">这些数字回答的是「生成出来的回复到底有没有用」。' +
+      "没被打开过的草稿单独统计，不会算成拒绝，也不会算成接受。</p>" +
+      '<div class="row">' +
+      '<div class="field"><label for="eval-days">统计最近</label>' +
+      '<select id="eval-days">' +
+      '<option value="7">7 天</option>' +
+      '<option value="30" selected>30 天</option>' +
+      '<option value="90">90 天</option>' +
+      '<option value="365">一年</option>' +
+      "</select></div></div>" +
+      '<div id="eval-body"><div class="empty">读取中…</div></div>' +
+      "</section>";
+
+    $("#eval-refresh").addEventListener("click", loadEvaluation);
+    $("#eval-days").addEventListener("change", loadEvaluation);
+    loadEvaluation();
+  }
+
+  async function loadEvaluation() {
+    if (!requireUserId()) return;
+    const box = $("#eval-body");
+    if (!box) return;
+    const days = $("#eval-days") ? $("#eval-days").value : "30";
+    let m;
+    try {
+      m = await api(
+        "/api/evaluation/replies?user_id=" +
+          encodeURIComponent(state.userId) +
+          "&days=" + encodeURIComponent(days)
+      );
+    } catch (err) {
+      box.innerHTML = '<div class="usage-error">读取失败：' + esc(err.message) + "</div>";
+      return;
+    }
+
+    function pct(v) {
+      return v === null || v === undefined ? "—" : (v * 100).toFixed(0) + "%";
+    }
+
+    const label = SAMPLE_LABEL[m.sample] || "";
+    box.innerHTML =
+      (label ? '<p class="hint">' + esc(label) + "</p>" : "") +
+      '<dl class="kv">' +
+      "<dt>已评估</dt><dd>" + esc(m.judged) + " 条（另有 " +
+      esc(m.unreviewed) + " 条没人评）</dd>" +
+      "<dt>接受率</dt><dd>" + pct(m.rate_accepted) + "（" + esc(m.accepted) + " 条直接用了）</dd>" +
+      "<dt>修改率</dt><dd>" + pct(m.rate_edited) + "（" + esc(m.edited) + " 条改了后用）</dd>" +
+      "<dt>拒绝率</dt><dd>" + pct(m.rate_rejected) + "（" + esc(m.rejected) + " 条弃用）</dd>" +
+      "<dt>要求重生成</dt><dd>" + esc(m.regenerated) + " 次（不计入比率）</dd>" +
+      "</dl>" +
+      '<p class="hint">修改率高通常说明「语气对了但话不对」，是要调提示词，不是换模型。</p>';
   }
 
   /* ---------- events view ---------- */
