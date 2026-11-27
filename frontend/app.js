@@ -4056,6 +4056,16 @@
     const nearBottom =
       body.scrollHeight - body.scrollTop - body.clientHeight < 80;
     const hadContent = body.scrollHeight > body.clientHeight;
+    //: Read the open reply panels off the DOM *before* it is replaced. Doing
+    //: it later reads an already-emptied page and silently restores nothing —
+    //: which looks exactly like the feature not existing.
+    const openReplies = $$("[data-replies-for]", body)
+      .filter(function (el) {
+        return el.children.length > 0;
+      })
+      .map(function (el) {
+        return Number(el.dataset.repliesFor);
+      });
     body.innerHTML = '<div class="empty">加载中…</div>';
 
     let events;
@@ -4110,7 +4120,15 @@
     // just above the composer, as in any chat app, while a long one scrolls
     // normally. Putting justify-content:flex-end on the scroller itself would
     // clip the top of a long thread instead.
+    //
+    // Replies already on screen survive the repaint: the poll reloads this
+    // thread whenever activity moves, and wiping a set of candidates someone
+    // is in the middle of reading would make the page hostile to the very task
+    // it exists for.
     body.innerHTML = '<div class="thread-stack">' + threadHtml(merged) + "</div>";
+    openReplies.forEach(function (eventId) {
+      restoreReplies(eventId);
+    });
     $$("[data-gen]", body).forEach(function (btn) {
       btn.addEventListener("click", function () {
         generateReplies(Number(btn.dataset.gen));
@@ -4278,6 +4296,23 @@
     pollReplies(eventId, holder, 0);
   }
 
+  //: Put a message's candidates back after the thread was repainted.
+  //: Best effort: a failed fetch leaves the message without its candidate
+  //: panel, which is what it looks like before anyone asks for a draft.
+  async function restoreReplies(eventId) {
+    const holder = document.querySelector('[data-replies-for="' + eventId + '"]');
+    if (!holder) return;
+    try {
+      const items = await api(
+        "/api/events/" + eventId + "/replies?user_id=" +
+          encodeURIComponent(state.userId)
+      );
+      if (items.length) renderReplies(holder, items);
+    } catch (_) {
+      /* the panel simply stays empty */
+    }
+  }
+
   function pollReplies(eventId, holder, attempt) {
     setTimeout(async function () {
       if (!holder || !document.body.contains(holder)) return;
@@ -4348,6 +4383,12 @@
       });
       btn.textContent = "已发送";
       showBanner("已发送：" + finalText, "success", 4000);
+      // The reply now lives in outbound_messages, so the thread can show it —
+      // but only after a reload. The 10s poll would get there eventually; a
+      // sent message should be visible the moment it is sent, the same as one
+      // typed into the composer.
+      loadThread();
+      loadConversations();
     } catch (err) {
       btn.disabled = false;
       btn.textContent = "发送";

@@ -753,5 +753,24 @@
       "never_do_again": "「界面上看不见」先分清是渲染没触发还是数据没查回来。这次两个原因同时存在：发送后没有重新渲染，以及列表聚合只看一方数据。只修其中一个都会留下另一种表现完全相同的 bug。",
       "best_practice_learned": "轮询刷新判据要选能反映所有变化来源的字段。数条数只覆盖「收到」，改成「最新活动时间」才能覆盖双方；判断依据本身选错时，代码再多跑也不会发现变化。"
     }
+  },
+  {
+    "schema": 2,
+    "timestamp": "2026-11-27T11:10:00Z",
+    "kind": "defect",
+    "scope": "project",
+    "target": "frontend/app.js loadThread（重绘前读 DOM）",
+    "generalises": true,
+    "status": "applied",
+    "evidence": "loadThread 第 4059 行先 body.innerHTML='加载中…'，我却在第 4118 行才读 [data-replies-for] 的内容 —— 读到的是已被清空的 DOM，open 数组永远为空。浏览器实测 before=1/after=0，改到清空之前读之后变成 before=1/after=1。",
+    "task_description": "重绘对话线程时保留已展开的候选回复：重绘前记录有内容的候选容器 id，重绘后调 restoreReplies 把候选取回来；同时草稿发送成功后也立即 reload。",
+    "detours_and_failures": [
+      "第一版把读取放在重绘之后，功能等于没写，但没有任何报错 —— 表现和「没实现」完全一样。",
+      "排查时先怀疑浏览器缓存（同版本号），用 ?bust= 参数排除；又核对服务端 md5 与本地一致，才回头读代码顺序。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "在同一个函数里「先保存后覆盖」DOM 状态时，保存动作必须真的排在覆盖之前；写完要顺着执行顺序读一遍，而不是只看每个片段各自像对的。",
+      "best_practice_learned": "「我加了代码但没效果」先排除三种同表象的可能：文件没生效（缓存）、代码没跑到、跑了但结果为空。本次是第三种，用 DOM 实测数值（before/after）才定位。"
+    }
   }
 ]
