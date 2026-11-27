@@ -296,7 +296,7 @@ async def receive_webhook(
         text = message.text
         media_bytes: bytes | None = None
         media_type: str | None = None
-        if message.kind in ("image", "audio"):
+        if message.kind in ("image", "audio", "video"):
             transcribed = _transcribe_media(platform, message)
             if not transcribed:
                 logger.info(
@@ -308,6 +308,14 @@ async def receive_webhook(
             prefix, body, media_bytes, media_type = transcribed
             text = prefix + body
         if not text:
+            # A sticker, a document, a location pin: received, but nothing this
+            # system stores as a message. Saying so keeps "no event imported"
+            # distinguishable from "the delivery never arrived".
+            logger.info(
+                "gateway %s: %s message has no storable content; not imported",
+                platform,
+                message.kind or "unknown",
+            )
             continue
         parsed.append(
             (
