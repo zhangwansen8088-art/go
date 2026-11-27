@@ -15,7 +15,7 @@ RUN apt-get update \
 
 RUN pip install --no-cache-dir "httpx==0.28.1" pytest
 
-COPY video_core.py video_server.py sidecar_clients.py /app/
+COPY video_core.py video_server.py sidecar_clients.py voice_transcode.py /app/
 COPY test_video_server.py /app/test_video_server.py
 
 WORKDIR /app
