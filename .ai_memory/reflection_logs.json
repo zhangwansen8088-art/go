@@ -791,5 +791,21 @@
       "never_do_again": "给既有函数加可选参数时，要显式覆盖「参数未传」的路径，并且必须在全套里验证；只跑新功能的测试文件看不出老路径被撞坏。",
       "best_practice_learned": "发送类功能先确认「失败/缺省」时的行为：图片存储失败不该让消息发不出去，没有图片时也不该让文字消息发不出去。两个方向都要有测试。"
     }
+  },
+  {
+    "schema": 2,
+    "timestamp": "2026-11-27T12:20:00Z",
+    "kind": "gap",
+    "scope": "project",
+    "target": "frontend/app.js 全局 unhandledrejection / error 兜底",
+    "generalises": true,
+    "status": "applied",
+    "evidence": "grep 全仓：unhandledrejection / window.onerror 均无匹配。前端任何未捕获异常会让页面停在半渲染状态且无任何提示 —— 操作员看到的是空白页，与「服务器挂了」无法区分。",
+    "task_description": "给控制台加全局异常兜底：未捕获的 Promise 拒绝弹出错误横幅（写清楚可以刷新、并把控制台内容发我），已在请求路径上处理过的 API 错误不重复弹；window error 只写控制台不打扰（图片/脚本加载失败不算页面 bug）。",
+    "detours_and_failures": [],
+    "self_improvement_takeaways": {
+      "never_do_again": "排查生产问题时不要只看后端日志；worker 一天只有一行启动日志看似可疑，读代码后发现「成功处理任务本就不打日志」，属于正常。先读代码再判异常，别把安静当故障。",
+      "best_practice_learned": "单页应用要有全局异常出口，否则一个 handler 的 bug 表现为「页面不动」，用户无法描述、开发无法复现。区分两类错误：请求类已在调用处处理（不重复提示），代码类才弹横幅。"
+    }
   }
 ]

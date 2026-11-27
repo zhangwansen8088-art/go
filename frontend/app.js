@@ -4489,6 +4489,32 @@
     }
   }
 
+  // A bug in one handler must not leave the page half-drawn with no way to
+  // find out why: the console is the only place an operator can report from,
+  // and a silent freeze looks like the server being down. The four *expected*
+  // failures (a refused request, a 4xx from a route) are handled where they
+  // happen and never reach here.
+  window.addEventListener("unhandledrejection", function (event) {
+    const reason = event.reason;
+    const message = reason && reason.message ? reason.message : String(reason);
+    // Console for the stack, banner for the person.
+    console.error("unhandled:", reason);
+    if (typeof reason === "object" && reason && reason.status) {
+      // An API error that reached here was not awaited by its caller; the
+      // banner already covers the request path, so do not double-report.
+      return;
+    }
+    showBanner(
+      "页面出错了：" + message + "（可以刷新重试；若反复出现请把控制台内容发我）",
+      "error",
+      false
+    );
+  });
+  window.addEventListener("error", function (event) {
+    if (!event.error) return; // a failed <img>/<script> load is not a页面 bug
+    console.error("uncaught:", event.error);
+  });
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);
   } else {
