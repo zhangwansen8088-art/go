@@ -452,5 +452,58 @@ def send_message(
         else:
             result = meta.send_messenger(to, text)
     except RuntimeError as exc:
+        # The attempt is recorded even though nothing went out: the thread
+        # reads this table for our half of the conversation, and a send that
+        # left no row would look to the operator exactly like one that was
+        # never tried.
+        _record_send(
+            session, body, platform, to, text, status="failed", error=str(exc)
+        )
         raise HTTPException(status_code=502, detail=str(exc)) from None
+    _record_send(session, body, platform, to, text, status="sent")
     return {"sent": True, "platform": platform, "result": result}
+
+
+def _record_send(
+    session: Session,
+    body: SendRequest,
+    platform: str,
+    to: str,
+    text: str,
+    *,
+    status: str,
+    error: str | None = None,
+) -> None:
+    """Write the outbound row the conversation thread reads back.
+
+    The automatic and draft paths already do this; the hand-send path did not,
+    which is why a message typed into the console vanished on reload. The
+    account is ``body.user_id`` when the caller named one (the console does),
+    else the account the gateway is configured for — the same resolution the
+    send itself used.
+    """
+    from app.models.outbound_message import OutboundMessage
+
+    user_id = body.user_id if body.user_id is not None else _settings().telegram_user_id
+    if not user_id:
+        # No account to file it under; the send already happened, so a failure
+        # to record must not fail the request. Say so and move on.
+        logger.warning(
+            "gateway %s: sent to %s but no user_id to record it under",
+            platform,
+            to,
+        )
+        return
+    row = OutboundMessage(
+        user_id=int(user_id),
+        platform=platform,
+        to_handle=to,
+        content=text or "（图片）",
+        status=status,
+        error=error[:500] if error else None,
+    )
+    session.add(row)
+    session.commit()
+    logger.info(
+        "gateway %s: hand-sent %s chars to %s (%s)", platform, len(text), to, status
+    )

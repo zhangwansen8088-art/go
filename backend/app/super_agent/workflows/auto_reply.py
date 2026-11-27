@@ -263,13 +263,16 @@ def run(session: Session, task: Task) -> AutoReplyResult:
         image = None
         image_note = " (image step failed, sent text only)"
 
+    #: The conversation this reply belongs to. Groups are never answered here
+    #: (see the guard above), so this is the sender — but it is written the
+    #: same way the thread keys a conversation, so the two always meet.
     row = OutboundMessage(
         user_id=user_id,
         contact_id=event.contact_id,
         event_id=event_id,
         candidate_id=candidate.id if candidate is not None else None,
         platform=platform,
-        to_handle=event.sender,
+        to_handle=event.chat_id or event.sender,
         content=text,
         status="sent",
     )

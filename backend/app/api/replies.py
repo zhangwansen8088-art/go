@@ -167,7 +167,9 @@ def send_reply(
         event_id=event.id,
         candidate_id=candidate.id,
         platform=platform,
-        to_handle=event.sender,
+        #: Filed under the conversation, addressed to the person: in a group
+        #: those are the group id and the member's id respectively.
+        to_handle=event.chat_id or event.sender,
         content=text,
         status="sent",
     )
