@@ -16,13 +16,13 @@ RUN apt-get update \
 RUN pip install --no-cache-dir "httpx==0.28.1" pytest
 
 COPY video_core.py video_server.py sidecar_clients.py voice_transcode.py /app/
-COPY test_video_server.py /app/test_video_server.py
+COPY test_video_server.py test_video_routing.py /app/
 
 WORKDIR /app
 
 # The image's own check: the ffmpeg tests must pass before this image ships.
 # They are the only place the real ffmpeg arguments are exercised.
-RUN python -m pytest -q /app/test_video_server.py
+RUN python -m pytest -q /app/test_video_server.py /app/test_video_routing.py
 
 EXPOSE 8792
 CMD ["python", "video_server.py"]

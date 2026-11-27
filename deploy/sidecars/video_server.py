@@ -57,7 +57,12 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        path = self.path.rstrip("/")
+        # Path only: ``self.path`` keeps the query string, so comparing it
+        # whole made every request with a parameter a 404 — which is how the
+        # ?format=mp3 conversion silently never ran.
+        from urllib.parse import urlparse
+
+        path = urlparse(self.path).path.rstrip("/")
         if path == "/transcode-voice":
             self._handle_transcode()
             return
