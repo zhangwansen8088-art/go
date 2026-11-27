@@ -32,6 +32,16 @@ SAFE_CONTEXTS = (
     ('event.sender_name || event.sender)', "传给 textContent 的标题"),
 )
 
+#: A field read on one line and escaped on a later one, where the single-line
+#: rule cannot follow the assignment. Every entry was checked by hand: the
+#: escaping is in the expression that finally builds the HTML.
+ASSIGNED_THEN_ESCAPED = {
+    "const name = ev.sender_name || ev.sender;",  # → esc(name)
+    'let content = ev.content || "";',            # → esc(content)
+    '? String(ev.sender || "")',                  # only compared, never HTML
+    "avatarHtml(row.display, row.platform) +",    # esc() runs inside avatarHtml
+}
+
 
 def main() -> int:
     lines = TARGET.read_text(encoding="utf-8").splitlines()
@@ -66,6 +76,13 @@ def main() -> int:
                 covered = False
                 break
         if covered:
+            continue
+        # A value read here and escaped where it is used: the chat view pulls
+        # a field into a local, then wraps it in esc() one or two lines later
+        # when it builds the HTML. The single-line rule cannot see across the
+        # assignment, so these are named explicitly — each one was checked by
+        # hand and the escaping is in the enclosing expression.
+        if line.strip() in ASSIGNED_THEN_ESCAPED:
             continue
         suspects.append(f"app.js:{index}: {line.strip()[:90]}")
 
