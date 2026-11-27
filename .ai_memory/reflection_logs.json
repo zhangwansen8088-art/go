@@ -866,5 +866,25 @@
       "never_do_again": "接手一个已有函数时先 grep 调用点：没有调用点的实现等于不存在，不能把它当成「已支持」。",
       "best_practice_learned": "多平台功能先列出各平台的真实能力再动手：Telegram 有原生语音类型，WhatsApp/Messenger 需要先上传换 id。做不到的那条要显式报错（501），不能静默不发还回 200。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "defect",
+    "scope": "project",
+    "target": "deploy/sidecars/video.Dockerfile 的 COPY 列表",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-27T16:35:00Z",
+    "evidence": "语音转码代码写完部署后功能仍不生效。docker exec 进 video 容器 ls /app/*.py，没有 voice_transcode.py；Dockerfile 的 COPY 是逐文件列举（video_core.py video_server.py sidecar_clients.py），新文件没加进去。于是 video_server 的新端点 import 失败返回 500，api 静默回退发原样，症状和没修一模一样。",
+    "task_description": "修「控制台发的语音在 Telegram 里是音频文件而不是语音气泡」：新增 voice_transcode.py（Opus 重封装成 Ogg），sidecar 加 /transcode-voice，api 发送前先转码、失败则发原样；并补一条读 Dockerfile 的契约测试。",
+    "detours_and_failures": [
+      "第一次修完就以为完成，实际上镜像里少了文件，功能等于没上。",
+      "契约测试第一版把 COPY 解析成带 .py 的文件名，与 import 的模块名比较，三个模块全判为缺失；改 .stem 后通过。",
+      "验证时先试 POST /health 得 404，才想起 health 是 GET。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "新增文件到需要打镜像的目录时，必须同时检查 Dockerfile 的 COPY 列表；单元测试在仓库里跑，永远看不到「镜像里有没有这个文件」。",
+      "best_practice_learned": "部署后验证要查容器内的实际文件（docker exec ls），而不是只看宿主机目录和构建成功。构建成功只说明命令退出码是 0，不说明需要的文件进去了。"
+    }
   }
 ]
