@@ -670,5 +670,27 @@
       "never_do_again": "新加一个媒体类型的读取器时，不能只写直接调用读取器的单元测试就宣布完成——必须有一条从 webhook 入口走到数据库的真路径测试，否则『分支存在』和『分支可达』会被混为一谈。同样，入口处的 skip 分支必须留下日志，否则丢弃和没收到在日志里长得一模一样。",
       "best_practice_learned": "排查『功能开了却没效果』时，先顺着入口往下 grep 调用点，而不是读被测函数本身：本例中读取器完整、测试全绿，问题纯粹在于调用它的条件列表少了一个值。"
     }
+  },
+  {
+    "schema": 2,
+    "timestamp": "2026-11-27T05:30:00Z",
+    "kind": "judgement",
+    "scope": "project",
+    "target": "frontend/app.js + frontend/style.css（对话页）+ tools/check_escape.py",
+    "generalises": true,
+    "status": "applied",
+    "evidence": "旧对话页把整页当文档滚动，每条消息常驻状态+两个按钮+完整时间戳；换成视口内应用布局（100dvh + 各自滚动区）后，check_escape.py 单行规则误报 4 处跨行转义（app.js:3977/4094/4141/4146），preflight 失败。",
+    "task_description": "视觉重构对话页：视口内双栏、按天分割、同人连发气泡合并、群聊首条才显示名字头像、悬停才出操作、输入框自适应高度、窄屏列表变横向条。不动后端。",
+    "detours_and_failures": [
+      "预览器（preview_start）在沙箱里无法执行工作区脚本（code 126 Operation not permitted），也无法附加已运行 URL；改成自己 nohup 起 uvicorn + playwright 直连。",
+      "种子数据把群消息的 sender 填成了群 id，导致同一人连发的判定失效、群聊只显示第一个说话人；修正数据后才验出「换人要重新显示名字」的逻辑是对的。",
+      "先把 .chat 高度写成 calc(100vh - 210px)，窄屏输入框被挤出屏幕 7px；改 100dvh + --chrome 变量后才贴合。",
+      "跑全套测试时重启了预览用的 postgres 容器，511 errors 全是连接失败，不是代码问题；换独立测试库重跑才拿到真实结果。",
+      "check_escape.py 只按单行判断「esc( 是否还开着」，跨行赋值再转义一律误报；曾想放宽规则，但放宽会让真实漏洞漏过。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "静态检查报可疑时，先逐条人工确认是误报还是真漏洞，再决定是加具名安全例外还是改代码——绝不为了让检查变绿而放宽规则本身，那正是它存在的理由。",
+      "best_practice_learned": "把「功能存在」和「功能可达」分开验：视频那次是入口条件漏了值，这次是种子数据填错导致分组逻辑看着像坏的。两次都是靠真实路径/真实数据才看出来，单元测试和肉眼读代码都发现不了。"
+    }
   }
 ]
