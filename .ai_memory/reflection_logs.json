@@ -886,5 +886,24 @@
       "never_do_again": "新增文件到需要打镜像的目录时，必须同时检查 Dockerfile 的 COPY 列表；单元测试在仓库里跑，永远看不到「镜像里有没有这个文件」。",
       "best_practice_learned": "部署后验证要查容器内的实际文件（docker exec ls），而不是只看宿主机目录和构建成功。构建成功只说明命令退出码是 0，不说明需要的文件进去了。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "judgement",
+    "scope": "project",
+    "target": "backend/app/gateways/meta.py 语音发送 + sidecar 的 format 参数",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-28T00:55:00Z",
+    "evidence": "WhatsApp Cloud API 只接受 audio/aac、audio/mp4、audio/mpeg、audio/amr，Ogg 仅当编码为 Opus；WebM 不在列表。Telegram 要的是 Ogg/Opus（气泡）。同一段录音必须按目标平台转成不同容器，不能一套格式通用。",
+    "task_description": "让 WhatsApp 和 Messenger 也能发语音：meta.py 加 send_whatsapp_voice / send_messenger_voice（上传拿 id 再发送），sidecar 的 /transcode-voice 加 format 参数（ogg / mp3），api 按平台选格式，前端去掉「只有 Telegram 能录音」的限制。",
+    "detours_and_failures": [
+      "旧的 501 测试已过时（WhatsApp 现在支持），改成「未知平台仍要明确拒绝」。",
+      "测试里 mock 的响应对象缺 json() 方法，Messenger 走真 httpx 时炸了。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "为多平台做同一个功能时，先查每个平台「接受什么格式」，不要假设一种格式通吃；上传成功不等于对方能播放。",
+      "best_practice_learned": "转码服务加一个 format 参数比写两套端点好：入口统一、能力集中在一处，调用方只说明想要什么容器。"
+    }
   }
 ]

@@ -4064,10 +4064,11 @@
     renderThreadHead();
     const composer = $("#composer");
     if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
-    // The record button only makes sense where the backend can actually carry
-    // a voice note; on other platforms it would be a button that always errors.
+    // The record button shows wherever the backend can carry a voice note:
+    // Telegram sends a bubble, WhatsApp and Messenger send audio. A file-only
+    // conversation has nowhere to send it.
     const recordBtn = $("#composer-record");
-    if (recordBtn) recordBtn.hidden = state.chat.platform !== "telegram";
+    if (recordBtn) recordBtn.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
     // Keep the reader where they were: auto-scroll only on the first paint or
     // when they were already at the bottom.
     const nearBottom =
@@ -4505,8 +4506,8 @@
       showBanner("这个浏览器不支持录音（需要麦克风权限和 MediaRecorder）。", "error");
       return;
     }
-    if (state.chat.platform !== "telegram") {
-      showBanner("目前只有 Telegram 能发语音。", "error");
+    if (SENDABLE.indexOf(state.chat.platform) < 0) {
+      showBanner("这个会话不能发送消息。", "error");
       return;
     }
     var stream;

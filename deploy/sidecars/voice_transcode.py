@@ -56,11 +56,37 @@ def to_ogg_opus(data: bytes) -> bytes | None:
         # (Chrome, Firefox, Safari all ship Opus); only the container differs.
         # Copying avoids a generation of quality loss and is near-instant.
         if _remux(source, target):
-            return _read(target)
+            return _read(target, b"OggS")
         logger.info("audio remux failed; transcoding to opus")
         if _transcode(source, target):
-            return _read(target)
+            return _read(target, b"OggS")
     return None
+
+
+def to_mp3(data: bytes) -> bytes | None:
+    """Return MP3 bytes, for the platforms that want it.
+
+    WhatsApp and Messenger both accept ``audio/mpeg``. Neither plays a WebM
+    container, and WhatsApp plays Ogg only when it carries Opus — MP3 is the
+    common denominator that both of them open on any phone.
+    """
+    if not data or len(data) > MAX_AUDIO_BYTES:
+        return None
+    if data[:3] == b"ID3" or data[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return data  # already MP3
+
+    with tempfile.TemporaryDirectory() as work:
+        source = f"{work}/in"
+        target = f"{work}/out.mp3"
+        with open(source, "wb") as handle:
+            handle.write(data)
+        if not _run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", source, "-vn", "-c:a", "libmp3lame", "-b:a", "64k",
+            "-ar", "44100", "-ac", "1", "-f", "mp3", target,
+        ]):
+            return None
+        return _read(target, b"ID3") or _read(target, b"\xff")
 
 
 def _remux(source: str, target: str) -> bool:
@@ -88,14 +114,18 @@ def _run(args: list[str]) -> bool:
     return True
 
 
-def _read(path: str) -> bytes | None:
+def _read(path: str, magic: bytes) -> bytes | None:
+    """The file's bytes, if it is non-empty and starts with ``magic``.
+
+    Checking the signature catches the case where ffmpeg exits 0 but writes a
+    file in a container the caller did not ask for — sending that on would look
+    like success while the recipient cannot play it.
+    """
     try:
         with open(path, "rb") as handle:
             blob = handle.read()
     except OSError:
         return None
-    # Something must have been written, and it must be Ogg, not an empty file
-    # ffmpeg left behind after a partial run.
-    if not blob or not blob.startswith(b"OggS"):
+    if not blob or not blob.startswith(magic):
         return None
     return blob

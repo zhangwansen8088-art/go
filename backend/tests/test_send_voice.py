@@ -182,17 +182,18 @@ def test_an_oversized_upload_is_refused(http, monkeypatch):
     assert _rows() == []
 
 
-def test_whatsapp_cannot_take_a_voice_note_and_says_so(http, monkeypatch):
-    """WhatsApp has no voice type in this client. Refusing out loud beats
-    sending nothing and answering 200."""
+def test_a_platform_with_no_audio_path_still_refuses_clearly(http, monkeypatch):
+    """Every sendable platform now carries a voice note (Telegram as a bubble,
+    WhatsApp and Messenger as audio). What remains is a platform the console
+    cannot send to at all — that must say so rather than answer 200."""
     user_id = _user()
-    _wire(monkeypatch, user_id, whatsapp=True)
+    _wire(monkeypatch, user_id)
 
     response = http.post(
-        "/api/gateways/whatsapp/send-voice",
-        data={"to": "5511999999999", "user_id": str(user_id)},
+        "/api/gateways/signal/send-voice",
+        data={"to": "15551234567", "user_id": str(user_id)},
         files={"voice": ("note.ogg", OGG, "audio/ogg")},
     )
 
-    assert response.status_code == 501
+    assert response.status_code == 404  # unknown gateway
     assert _rows() == []

@@ -90,13 +90,19 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(200, {"text": reading.text if reading else ""})
 
     def _handle_transcode(self) -> None:
-        """Re-containerise a browser recording into OGG/OPUS.
+        """Re-containerise a browser recording into a format a chat app plays.
 
-        Returns the audio bytes on success. A failure answers 200 with
-        ``{"ok": false}`` rather than an error status: the caller then sends
-        the original bytes, which Telegram accepts as an audio file. An
-        unusable voice bubble beats a send that does not happen.
+        ``?format=ogg`` (the default) gives OGG/OPUS, which Telegram renders as
+        a voice bubble. ``?format=mp3`` gives MP3, which WhatsApp and Messenger
+        both accept. Returns the audio bytes on success. A failure answers 200
+        with ``{"ok": false}`` so the caller can send the original bytes — an
+        unusable voice note beats a send that does not happen.
         """
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(self.path).query)
+        fmt = (query.get("format") or ["ogg"])[0].lower()
+
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             self._reply(400, {"error": "empty body"})
@@ -104,19 +110,23 @@ class Handler(BaseHTTPRequestHandler):
         data = self.rfile.read(length)
 
         try:
-            from voice_transcode import to_ogg_opus
+            import voice_transcode
         except Exception as exc:
             sys.stderr.write("transcode module unavailable: %s\n" % exc)
             self._reply(500, {"error": "transcode module unavailable"})
             return
 
-        converted = to_ogg_opus(data)
+        if fmt == "mp3":
+            converted, content_type = voice_transcode.to_mp3(data), "audio/mpeg"
+        else:
+            converted, content_type = voice_transcode.to_ogg_opus(data), "audio/ogg"
+
         if converted is None:
             self._reply(200, {"ok": False, "reason": "could not convert"})
             return
 
         self.send_response(200)
-        self.send_header("Content-Type", "audio/ogg")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(converted)))
         self.end_headers()
         self.wfile.write(converted)

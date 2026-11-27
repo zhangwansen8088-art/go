@@ -284,6 +284,82 @@ def _upload_whatsapp_media(image: bytes, mime: str, token: str) -> str | None:
     return str(media_id) if media_id else None
 
 
+def send_whatsapp_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dict:
+    """Send one voice note through WhatsApp.
+
+    WhatsApp has no "voice message" type in the Cloud API: audio goes as an
+    ``audio`` message, and the recipient's app decides whether to draw it as a
+    voice note. The accepted types are AAC, MP4, MPEG (MP3), AMR and OGG/OPUS —
+    which is why the caller converts to MP3 first. Uploading WebM would be
+    accepted by the upload endpoint and then fail here.
+    """
+    settings = _settings()
+    token = settings.whatsapp_access_token or ""
+    media_id = _upload_whatsapp_media(audio, mime, token)
+    if media_id is None:
+        raise RuntimeError("whatsapp media upload did not return an id")
+
+    payload = {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": to,
+        "type": "audio",
+        "audio": {"id": media_id},
+    }
+    return _post_graph(
+        f"{settings.whatsapp_phone_number_id}/messages", payload, token
+    )
+
+
+def _upload_messenger_audio(audio: bytes, mime: str, token: str) -> dict | None:
+    """Upload audio to the Send API and return the attachment descriptor.
+
+    Messenger has no media-id exchange for messages: the attachment is
+    uploaded through the ``message_attachments`` endpoint and the returned
+    ``attachment_id`` is what the message references. Returns ``None`` on
+    failure so the caller can report it.
+    """
+    try:
+        response = httpx.post(
+            f"{GRAPH_BASE}/me/message_attachments",
+            params={"access_token": token},
+            data={"message": json.dumps({"attachment": {"type": "audio"}})},
+            files={"filedata": ("voice.mp3", audio, mime)},
+            timeout=60.0,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("messenger audio upload failed: %s", exc)
+        return None
+    if response.status_code >= 400:
+        logger.warning(
+            "messenger audio upload returned %s: %s",
+            response.status_code,
+            response.text[:200],
+        )
+        return None
+    return response.json()
+
+
+def send_messenger_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dict:
+    """Send one voice note through Messenger."""
+    settings = _settings()
+    token = settings.facebook_page_access_token or ""
+    uploaded = _upload_messenger_audio(audio, mime, token)
+    if uploaded is None or not uploaded.get("attachment_id"):
+        raise RuntimeError("messenger audio upload did not return an id")
+
+    payload = {
+        "recipient": {"id": to},
+        "message": {
+            "attachment": {
+                "type": "audio",
+                "payload": {"attachment_id": uploaded["attachment_id"]},
+            }
+        },
+    }
+    return _post_graph("me/messages", payload, token)
+
+
 def send_whatsapp_photo(to: str, image: bytes, caption: str = "") -> dict:
     """Send one image through WhatsApp, with an optional caption.
 
