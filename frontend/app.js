@@ -3853,6 +3853,10 @@
       '<div class="composer-row">' +
       '<button id="composer-toggle-attach" class="icon-btn" type="button" ' +
       'title="附加图片">🖼<span class="sr-only">附加图片</span></button>' +
+      '<button id="composer-record" class="icon-btn" type="button" ' +
+      'title="按住说话">🎤<span class="sr-only">录音</span></button>' +
+      '<span id="composer-recording" class="recording-hint" hidden>' +
+      '<span class="recording-dot"></span>录音中 <span id="recording-time">0:00</span></span>' +
       '<textarea id="composer-text" rows="1" placeholder="写一条发过去…（Enter 发送，Shift+Enter 换行）"></textarea>' +
       '<button id="composer-send" class="btn primary send" type="button">发送</button>' +
       "</div></div>" +
@@ -3877,6 +3881,7 @@
       row.hidden = !row.hidden;
       if (!row.hidden) loadComposerAssets();
     });
+    $("#composer-record").addEventListener("click", toggleRecording);
     $("#composer-text").addEventListener("keydown", function (e) {
       // Enter sends, Shift+Enter keeps the newline.
       if (e.key === "Enter" && !e.shiftKey) {
@@ -4053,9 +4058,16 @@
   async function loadThread() {
     const body = $("#chat-thread-body");
     if (!body) return;
+    // Switching threads mid-recording must not leave the mic open or a timer
+    // running against a conversation that is no longer on screen.
+    if (recorder && recorder.state === "recording") stopRecording(false);
     renderThreadHead();
     const composer = $("#composer");
     if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
+    // The record button only makes sense where the backend can actually carry
+    // a voice note; on other platforms it would be a button that always errors.
+    const recordBtn = $("#composer-record");
+    if (recordBtn) recordBtn.hidden = state.chat.platform !== "telegram";
     // Keep the reader where they were: auto-scroll only on the first paint or
     // when they were already at the bottom.
     const nearBottom =
@@ -4445,6 +4457,178 @@
           );
         })
         .join("");
+  }
+
+  //: Recording state lives outside `state.chat` on purpose: switching threads
+  //: while recording would otherwise leave a MediaRecorder running with no
+  //: button to stop it.
+  var recorder = null;
+  var recordedChunks = [];
+  var recordTimer = null;
+  var recordStartedAt = 0;
+
+  function recordingSupported() {
+    return !!(
+      navigator.mediaDevices &&
+      navigator.mediaDevices.getUserMedia &&
+      window.MediaRecorder
+    );
+  }
+
+  //: Chrome/Firefox can do Ogg/Opus, which Telegram takes as a real voice
+  //: bubble. Safari cannot, and sends WebM — Telegram still accepts it and
+  //: shows it as an audio file rather than a bubble.
+  function pickMimeType() {
+    var candidates = [
+      "audio/ogg;codecs=opus",
+      "audio/webm;codecs=opus",
+      "audio/webm",
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return "";
+  }
+
+  function toggleRecording() {
+    if (recorder && recorder.state === "recording") {
+      stopRecording(true);
+    } else {
+      startRecording();
+    }
+  }
+
+  async function startRecording() {
+    if (!recordingSupported()) {
+      showBanner("这个浏览器不支持录音（需要麦克风权限和 MediaRecorder）。", "error");
+      return;
+    }
+    if (state.chat.platform !== "telegram") {
+      showBanner("目前只有 Telegram 能发语音。", "error");
+      return;
+    }
+    var stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      showBanner(
+        "拿不到麦克风：" + (err && err.message ? err.message : err) +
+          "（检查浏览器的麦克风权限）",
+        "error"
+      );
+      return;
+    }
+
+    var mime = pickMimeType();
+    try {
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch (err) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      showBanner("无法开始录音：" + err.message, "error");
+      return;
+    }
+    recordedChunks = [];
+    recorder.ondataavailable = function (e) {
+      if (e.data && e.data.size) recordedChunks.push(e.data);
+    };
+    recorder.onstop = function () {
+      // Release the mic immediately; a light left on is alarming.
+      stream.getTracks().forEach(function (t) { t.stop(); });
+    };
+    recorder.start();
+
+    recordStartedAt = Date.now();
+    var hint = $("#composer-recording");
+    var btn = $("#composer-record");
+    if (hint) hint.hidden = false;
+    if (btn) {
+      btn.classList.add("recording");
+      btn.title = "停止并发送";
+    }
+    recordTimer = setInterval(function () {
+      var el = $("#recording-time");
+      if (el) el.textContent = formatDuration(Date.now() - recordStartedAt);
+    }, 500);
+  }
+
+  function formatDuration(ms) {
+    var total = Math.floor(ms / 1000);
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function stopRecording(send) {
+    if (recordTimer) {
+      clearInterval(recordTimer);
+      recordTimer = null;
+    }
+    var hint = $("#composer-recording");
+    var btn = $("#composer-record");
+    if (hint) hint.hidden = true;
+    if (btn) {
+      btn.classList.remove("recording");
+      btn.title = "按住说话";
+    }
+
+    if (!recorder) return;
+    var finished = new Promise(function (resolve) {
+      recorder.addEventListener("stop", function () { resolve(); }, { once: true });
+    });
+    try {
+      recorder.stop();
+    } catch (_) {
+      recorder = null;
+      return;
+    }
+    var duration = Date.now() - recordStartedAt;
+    recorder = null;
+
+    finished.then(function () {
+      var chunks = recordedChunks;
+      recordedChunks = [];
+      if (!send) return;
+      var blob = new Blob(chunks, { type: chunks[0] ? chunks[0].type : "audio/ogg" });
+      if (!blob.size) {
+        showBanner("没有录到声音。", "error");
+        return;
+      }
+      if (duration < 700) {
+        // A tap, not a recording. Sending 0.3s of room tone is worse than
+        // saying nothing happened.
+        showBanner("按住时间太短，没有发送。", "info");
+        return;
+      }
+      sendVoiceBlob(blob);
+    });
+  }
+
+  async function sendVoiceBlob(blob) {
+    var form = new FormData();
+    form.append("to", state.chat.key);
+    form.append("user_id", String(state.userId));
+    // The extension is cosmetic — Telegram sniffs the container itself. Named
+    // by the recorded type so a stashed copy is recognisable.
+    var ext = blob.type.indexOf("ogg") >= 0 ? "ogg" : "webm";
+    form.append("voice", blob, "note." + ext);
+
+    var btn = $("#composer-record");
+    if (btn) btn.disabled = true;
+    try {
+      await api("/api/gateways/" + state.chat.platform + "/send-voice", {
+        method: "POST",
+        form: form,
+      });
+      showBanner("语音已发送。", "success", 3000);
+      loadThread();
+      loadConversations();
+    } catch (err) {
+      showBanner("语音发送失败：" + err.message, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function sendCompose() {

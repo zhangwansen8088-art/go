@@ -1649,6 +1649,43 @@ body {
   color: var(--accent);
 }
 
+/* While recording: a filled red button and a hint beside the box. The dot
+   pulses so a recording that has been left running is visible at a glance. */
+.icon-btn.recording {
+  border-color: var(--bad);
+  background: var(--bad);
+  color: #fff;
+}
+
+.recording-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 0 10px;
+  color: var(--bad);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.recording-hint[hidden] {
+  display: none;
+}
+
+.recording-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bad);
+  animation: rec-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

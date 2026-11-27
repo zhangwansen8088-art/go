@@ -847,5 +847,24 @@
       "never_do_again": "手动复现定时任务前先看 crontab 用的是哪个用户；用不同身份跑会引入与被测对象无关的失败（这里是 root 缺 known_hosts），白白怀疑一轮备份脚本。",
       "best_practice_learned": "备份验证要看三样：本机快照、异地副本、以及两者逐文件比对。只看「同步成功」的日志行会漏掉「同步了但内容不全」，这次是 comm 比对才确认业务文件一个没少。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "gap",
+    "scope": "project",
+    "target": "backend/app/gateways/telegram.py send_voice（死代码）+ 新增 /send-voice 接口",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-27T14:15:00Z",
+    "evidence": "grep send_voice 全仓只有定义没有调用；功能早就写好了但没有任何入口能触达。同类情况此前也出现过（视频解析的 video 分支不可达），说明「写好了」和「用得上」是两件事。",
+    "task_description": "实现控制台现场录音发送语音：新增 POST /api/gateways/{platform}/send-voice，Telegram 走 sendVoice，语音字节存进对象存储并写 outbound_messages（对话页可回放）；WhatsApp/Messenger 明确返回 501 而不是静默丢弃。前端录/停按钮 + 计时 + 切换对话自动停止。",
+    "detours_and_failures": [
+      "测试文件里留了个参数名拼错的空 fixture（client(alembric_runner=None)），发现后删除。",
+      "跑迁移时与正在运行的全套测试冲突（同一个测试库），改为等测试结束后再做浏览器实测。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "接手一个已有函数时先 grep 调用点：没有调用点的实现等于不存在，不能把它当成「已支持」。",
+      "best_practice_learned": "多平台功能先列出各平台的真实能力再动手：Telegram 有原生语音类型，WhatsApp/Messenger 需要先上传换 id。做不到的那条要显式报错（501），不能静默不发还回 200。"
+    }
   }
 ]

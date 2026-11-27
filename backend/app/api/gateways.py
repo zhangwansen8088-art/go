@@ -27,7 +27,7 @@ import json
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -52,6 +52,10 @@ _PLATFORMS = ("whatsapp", "facebook", "telegram")
 _IMAGE_PREFIX = "[图片] "
 _AUDIO_PREFIX = "[语音] "
 _VIDEO_PREFIX = "[视频] "
+
+#: A voice note is stored and forwarded whole; the cap keeps one recording
+#: from filling the request body or a thread's storage.
+MAX_VOICE_BYTES = 5 * 1024 * 1024
 
 
 class SendRequest(BaseModel):
@@ -470,6 +474,78 @@ def send_message(
         status="sent",
         image=image,
         image_type=_image_content_type(image) if image else "image/png",
+    )
+    return {"sent": True, "platform": platform, "result": result}
+
+
+@router.post("/{platform}/send-voice")
+async def send_voice(
+    platform: str,
+    to: str = Form(...),
+    user_id: int | None = Form(None),
+    voice: UploadFile = File(...),
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Send a voice note recorded in the console.
+
+    The browser records in whatever its MediaRecorder supports (usually WebM or
+    Ogg). Telegram's voice bubble needs OGG/OPUS, so the bytes are passed
+    through as recorded and Telegram decides — it accepts Ogg directly and
+    voices sent as other containers land as audio files rather than bubbles.
+    The frontend prefers Ogg when the browser can produce it.
+
+    WhatsApp and Messenger cannot be given a voice note by this client: both
+    would need an upload-then-reference flow this codebase does not have for
+    audio. That is refused with a 501 rather than silently dropping the audio
+    and answering 200.
+    """
+    guard_conf = _platform(platform)
+    if platform != "telegram":
+        raise HTTPException(
+            status_code=501,
+            detail=f"{platform} cannot send a voice note from this console yet",
+        )
+
+    blob = await voice.read()
+    if not blob:
+        raise HTTPException(status_code=422, detail="the recording is empty")
+    if len(blob) > MAX_VOICE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"recording is larger than {MAX_VOICE_BYTES // (1024 * 1024)}MB",
+        )
+
+    owner = user_id if user_id is not None else guard_conf["user_id"]
+    body = SendRequest(to=to, text="", user_id=owner)
+
+    try:
+        from app.gateways import telegram
+
+        result = telegram.send_voice(to.strip(), blob)
+    except RuntimeError as exc:
+        # The placeholder is passed here too: a failed voice note that records
+        # itself as "（图片）" tells the reader the wrong thing about what they
+        # tried to send.
+        _record_send(
+            session,
+            body,
+            platform,
+            to.strip(),
+            "（语音）",
+            status="failed",
+            error=str(exc),
+        )
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    _record_send(
+        session,
+        body,
+        platform,
+        to.strip(),
+        "（语音）",
+        status="sent",
+        image=blob,
+        image_type="audio/ogg",
     )
     return {"sent": True, "platform": platform, "result": result}
 
