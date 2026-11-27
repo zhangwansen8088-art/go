@@ -650,5 +650,25 @@
       "never_do_again": "调分类阈值前先量真实数据的两组分布；连续两版靠猜阈值失败就该停下来统计，而不是继续微调数字。",
       "best_practice_learned": "能打败你规则的真实样本必须原样写进测试，不要转述——本例第三次修正才把插画的完整输出嵌进用例，前两版都是因为用例是手造的所以『通过』了。"
     }
+  },
+  {
+    "schema": 2,
+    "timestamp": "2026-11-27T03:10:00Z",
+    "kind": "gap",
+    "scope": "project",
+    "target": "backend/app/api/gateways.py + backend/tests/test_video_ingest.py",
+    "generalises": true,
+    "status": "applied",
+    "evidence": "gateways.py:299 过滤条件只含 (\"image\",\"audio\")，而 _transcribe_media 在 :196 已有 video 分支；线上 .env 第 80 行 VIDEO_BASE_URL=http://video:8792 说明功能是开着的，视频消息一直收、一直被丢，无日志无记录。",
+    "task_description": "修复视频消息被静默丢弃：入库循环的媒体分支漏了 video，_transcribe_media 的 video 分支根本无法到达；同时给『没有可存内容』的消息补一行日志。",
+    "detours_and_failures": [
+      "视频功能当初的单元测试直接调用 _transcribe_media，从没跑过真实入库路径，所以代码存在、测试通过、功能却不通。",
+      "本机没有现成 postgres 供测试，conftest 的 testcontainer 在 colima 上启动失败；起了一个 postgres:16-alpine 容器并设 TEST_DATABASE_URL 才跑起来。",
+      "首版测试用了 monkeypatch.setattr(..., raise_on_missing=False)，这个参数不存在（应为 raising=False），3 个测试都停在 TypeError，而不是断言失败。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "新加一个媒体类型的读取器时，不能只写直接调用读取器的单元测试就宣布完成——必须有一条从 webhook 入口走到数据库的真路径测试，否则『分支存在』和『分支可达』会被混为一谈。同样，入口处的 skip 分支必须留下日志，否则丢弃和没收到在日志里长得一模一样。",
+      "best_practice_learned": "排查『功能开了却没效果』时，先顺着入口往下 grep 调用点，而不是读被测函数本身：本例中读取器完整、测试全绿，问题纯粹在于调用它的条件列表少了一个值。"
+    }
   }
 ]
