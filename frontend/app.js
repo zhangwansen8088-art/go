@@ -3720,31 +3720,125 @@
 
   const SENDABLE = ["telegram", "whatsapp", "facebook"];
 
+  // Platform → a short Chinese label and the colour token the avatar uses, so
+  // a thread is recognisable before reading a word of it.
+  const PLATFORM_META = {
+    telegram: { label: "Telegram", cls: "tg" },
+    whatsapp: { label: "WhatsApp", cls: "wa" },
+    facebook: { label: "Messenger", cls: "fb" },
+  };
+
+  function platformMeta(platform) {
+    return PLATFORM_META[platform] || { label: platform || "文件", cls: "file" };
+  }
+
+  //: Deterministic avatar tint, so the same person keeps the same colour
+  //: across reloads without storing anything.
+  function avatarTint(text) {
+    let hash = 0;
+    const value = String(text || "");
+    for (let i = 0; i < value.length; i++) {
+      hash = (hash * 31 + value.charCodeAt(i)) % 360;
+    }
+    return hash;
+  }
+
+  function initials(name) {
+    const value = String(name || "").trim();
+    if (!value) return "?";
+    // A CJK name reads best as its last character; a latin one as initials.
+    if (/[一-龥]/.test(value)) return value.slice(-1);
+    const parts = value.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    }
+    return value.slice(0, 2).toUpperCase();
+  }
+
+  function avatarHtml(name, platform, size) {
+    const meta = platformMeta(platform);
+    return (
+      '<span class="avatar ' + meta.cls + (size === "lg" ? " lg" : "") +
+      '" style="--hue:' + avatarTint(name) + '" aria-hidden="true">' +
+      esc(initials(name)) + "</span>"
+    );
+  }
+
+  //: Day boundary in the browser's own timezone — "2026-11-27" for a local
+  //: calendar day. The thread splits on this, not on a 24-hour window, so a
+  //: message at 23:59 and one at 00:01 land under different headings.
+  function dayKey(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value || "");
+    return (
+      date.getFullYear() +
+      "-" + String(date.getMonth() + 1).padStart(2, "0") +
+      "-" + String(date.getDate()).padStart(2, "0")
+    );
+  }
+
+  function dayLabel(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value || "");
+    const today = dayKey(new Date());
+    const yesterday = dayKey(new Date(Date.now() - 86400000));
+    const key = dayKey(date);
+    if (key === today) return "今天";
+    if (key === yesterday) return "昨天";
+    const sameYear = date.getFullYear() === new Date().getFullYear();
+    return date.toLocaleDateString("zh-CN", {
+      year: sameYear ? undefined : "numeric",
+      month: "long",
+      day: "numeric",
+      weekday: "short",
+    });
+  }
+
+  function clockTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
   function renderChatView() {
     stopAllTimers();
     $("#app").innerHTML =
       '<div class="chat">' +
-      '<aside class="chat-list panel">' +
-      '<div class="panel-head"><h2>对话</h2>' +
-      '<button id="chat-refresh" class="btn small" type="button">刷新</button></div>' +
-      '<div class="field"><input id="chat-filter" type="text" placeholder="按名字搜索对话" value="' +
-      esc(state.chatFilter) +
-      '" /></div>' +
-      '<div id="chat-list-body"><div class="empty">加载中…</div></div>' +
+      '<aside class="chat-list">' +
+      '<div class="chat-list-head">' +
+      '<h2>对话</h2>' +
+      '<button id="chat-refresh" class="icon-btn" type="button" title="刷新">' +
+      '<span aria-hidden="true">↻</span><span class="sr-only">刷新</span>' +
+      "</button></div>" +
+      '<div class="chat-search">' +
+      '<input id="chat-filter" type="search" placeholder="搜索对话" value="' +
+      esc(state.chatFilter) + '" />' +
+      "</div>" +
+      '<div id="chat-list-body" class="chat-list-body"><div class="empty">加载中…</div></div>' +
       "</aside>" +
-      '<section class="chat-thread panel">' +
-      '<div class="panel-head"><h2 id="chat-title">选择一个对话</h2>' +
-      '<span class="sub" id="chat-sub"></span>' +
-      '<span class="sub" id="chat-poll"></span></div>' +
-      '<div id="chat-thread-body"><div class="empty">左侧选一个人开始。</div></div>' +
+      '<section class="chat-thread">' +
+      '<header class="chat-thread-head" id="chat-thread-head">' +
+      '<div class="chat-thread-id" id="chat-thread-id"></div>' +
+      '<div class="chat-thread-actions">' +
+      '<button id="chat-reload" class="icon-btn" type="button" title="重新载入这条对话">' +
+      '<span aria-hidden="true">⟳</span><span class="sr-only">重新载入</span>' +
+      "</button></div></header>" +
+      '<div id="chat-thread-body" class="chat-thread-body">' +
+      '<div class="chat-empty"><div class="chat-empty-art" aria-hidden="true">💬</div>' +
+      "<p>左侧选一个人开始对话</p></div></div>" +
       '<div class="composer" id="composer" hidden>' +
-      '<div class="row" style="margin-bottom:8px">' +
-      '<div class="field"><label for="composer-asset">附图（可选）</label>' +
-      '<select id="composer-asset"><option value="">不附图</option></select></div>' +
+      '<div class="composer-attach" id="composer-attach" hidden>' +
+      '<select id="composer-asset"><option value="">不附图</option></select>' +
       "</div>" +
-      '<textarea id="composer-text" rows="2" placeholder="自己写一条发过去…"></textarea>' +
-      '<button id="composer-send" class="btn primary" type="button">发送</button>' +
-      "</div>" +
+      '<div class="composer-row">' +
+      '<button id="composer-toggle-attach" class="icon-btn" type="button" ' +
+      'title="附加图片">🖼<span class="sr-only">附加图片</span></button>' +
+      '<textarea id="composer-text" rows="1" placeholder="写一条发过去…（Enter 发送，Shift+Enter 换行）"></textarea>' +
+      '<button id="composer-send" class="btn primary send" type="button">发送</button>' +
+      "</div></div>" +
       "</section>" +
       "</div>";
 
@@ -3752,11 +3846,20 @@
       loadConversations();
       if (state.chat.key) loadThread();
     });
+    $("#chat-reload").addEventListener("click", function () {
+      if (state.chat.key) loadThread();
+    });
     $("#chat-filter").addEventListener("input", function () {
       state.chatFilter = this.value.trim();
       renderConversations();
     });
     $("#composer-send").addEventListener("click", sendCompose);
+    $("#composer-toggle-attach").addEventListener("click", function () {
+      const row = $("#composer-attach");
+      if (!row) return;
+      row.hidden = !row.hidden;
+      if (!row.hidden) loadComposerAssets();
+    });
     $("#composer-text").addEventListener("keydown", function (e) {
       // Enter sends, Shift+Enter keeps the newline.
       if (e.key === "Enter" && !e.shiftKey) {
@@ -3764,10 +3867,16 @@
         sendCompose();
       }
     });
+    // Grow the box with its content, up to a cap, so a long message is
+    // readable while typing without the composer swallowing the thread.
+    $("#composer-text").addEventListener("input", function () {
+      this.style.height = "auto";
+      this.style.height = Math.min(this.scrollHeight, 160) + "px";
+    });
 
     loadConversations();
     if (state.chat.key) {
-      $("#chat-title").textContent = state.chat.display || state.chat.key;
+      renderThreadHead();
       loadThread();
     }
     startTimer(
@@ -3778,6 +3887,29 @@
       10000,
       "chat-poll"
     );
+  }
+
+  //: The thread header: who you are talking to, on which platform, and how to
+  //: reach them. Rebuilt on its own because selecting a conversation re-renders
+  //: the view, and the header must not depend on the thread body having loaded.
+  function renderThreadHead() {
+    const holder = $("#chat-thread-id");
+    if (!holder) return;
+    if (!state.chat.key) {
+      holder.innerHTML = '<span class="chat-thread-placeholder">选择一个对话</span>';
+      return;
+    }
+    const meta = platformMeta(state.chat.platform);
+    const name = state.chat.display || state.chat.key;
+    holder.innerHTML =
+      avatarHtml(name, state.chat.platform, "lg") +
+      '<div class="chat-thread-meta">' +
+      '<strong>' + esc(name) + "</strong>" +
+      '<span class="chat-thread-sub">' +
+      '<span class="platform-pill ' + meta.cls + '">' + esc(meta.label) + "</span>" +
+      (state.chat.isGroup ? '<span class="platform-pill group">群聊</span>' : "") +
+      '<span class="mono">' + esc(state.chat.key) + "</span>" +
+      "</span></div>";
   }
 
   async function loadConversations() {
@@ -3815,7 +3947,8 @@
     const rows = state.conversations;
     if (!rows.length) {
       box.innerHTML =
-        '<div class="empty">还没有对话。导入文件或接入一个网关后，这里会按对方分组。</div>';
+        '<div class="chat-empty small"><div class="chat-empty-art" aria-hidden="true">📥</div>' +
+        "<p>还没有对话</p><span>导入文件或接入一个网关后，这里会按对方分组。</span></div>";
       return;
     }
     const needle = state.chatFilter.toLowerCase();
@@ -3828,25 +3961,30 @@
         })
       : rows;
     if (!shown.length) {
-      box.innerHTML = '<div class="empty">没有匹配的对话。</div>';
+      box.innerHTML = '<div class="chat-empty small"><p>没有匹配的对话</p></div>';
       return;
     }
     box.innerHTML = shown
       .map(function (row) {
         const active = state.chat.key === row.key ? " active" : "";
+        const meta = platformMeta(row.platform);
         return (
           '<button class="conv' + active + '" type="button" data-key="' +
           esc(row.key) + '" data-display="' + esc(row.display) +
           '" data-group="' + (row.is_group ? "1" : "0") +
           '" data-platform="' + esc(row.platform) +
           '" data-count="' + row.count + '">' +
+          avatarHtml(row.display, row.platform) +
+          '<span class="conv-body">' +
           '<span class="conv-top"><strong>' + esc(row.display) +
           (row.is_group ? ' <span class="conv-group">群</span>' : "") +
           "</strong>" +
-          '<span class="conv-platform">' + esc(row.platform) + "</span></span>" +
+          '<span class="conv-time">' + esc(shortTime(row.last_at)) + "</span></span>" +
           '<span class="conv-preview">' + esc(row.last_preview) + "</span>" +
-          '<span class="conv-meta">' + row.count + " 条 · " +
-          esc(fmtTime(row.last_at)) + "</span>" +
+          '<span class="conv-foot">' +
+          '<span class="platform-pill ' + meta.cls + '">' + esc(meta.label) + "</span>" +
+          "<span>" + row.count + " 条</span>" +
+          "</span></span>" +
           "</button>"
         );
       })
@@ -3865,16 +4003,28 @@
     });
   }
 
+  //: A list row only has space for a glance: time-of-day for today, otherwise
+  //: the date. The full timestamp is in the thread.
+  function shortTime(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const key = dayKey(date);
+    if (key === dayKey(new Date())) return clockTime(date);
+    if (key === dayKey(new Date(Date.now() - 86400000))) return "昨天";
+    const sameYear = date.getFullYear() === new Date().getFullYear();
+    return date.toLocaleDateString("zh-CN", {
+      year: sameYear ? undefined : "2-digit",
+      month: "2-digit",
+      day: "2-digit",
+    });
+  }
+
   async function loadThread() {
     const body = $("#chat-thread-body");
     if (!body) return;
-    const title = $("#chat-title");
-    const sub = $("#chat-sub");
-    if (title) title.textContent = state.chat.display || state.chat.key;
-    if (sub) sub.textContent = state.chat.platform;
+    renderThreadHead();
     const composer = $("#composer");
     if (composer) composer.hidden = SENDABLE.indexOf(state.chat.platform) < 0;
-    if (composer && !composer.hidden) loadComposerAssets();
     // Keep the reader where they were: auto-scroll only on the first paint or
     // when they were already at the bottom.
     const nearBottom =
@@ -3895,12 +4045,18 @@
       return;
     }
     if (!events.length) {
-      body.innerHTML = '<div class="empty">这个对话还没有消息。</div>';
+      body.innerHTML =
+        '<div class="chat-empty"><div class="chat-empty-art" aria-hidden="true">🕊</div>' +
+        "<p>这个对话还没有消息</p></div>";
       return;
     }
     // The API returns newest first; a thread reads oldest first.
     events = events.slice().reverse();
-    body.innerHTML = events.map(messageHtml).join("");
+    // An inner wrapper is what sticks to the bottom: a short conversation sits
+    // just above the composer, as in any chat app, while a long one scrolls
+    // normally. Putting justify-content:flex-end on the scroller itself would
+    // clip the top of a long thread instead.
+    body.innerHTML = '<div class="thread-stack">' + threadHtml(events) + "</div>";
     $$("[data-gen]", body).forEach(function (btn) {
       btn.addEventListener("click", function () {
         generateReplies(Number(btn.dataset.gen));
@@ -3914,6 +4070,45 @@
     if (!hadContent || nearBottom) body.scrollTop = body.scrollHeight;
   }
 
+  //: A day heading, then that day's messages. Two consecutive messages from
+  //: one speaker collapse into a group: only the first carries the name and
+  //: avatar, and only the last carries the time and actions — so a burst of
+  //: short lines reads as one thought instead of a wall of repeated chrome.
+  function threadHtml(events) {
+    let out = "";
+    let lastDay = null;
+    let prevSpeaker = null;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      const day = dayKey(ev.happened_at);
+      if (day !== lastDay) {
+        out +=
+          '<div class="day-sep"><span>' + esc(dayLabel(ev.happened_at)) +
+          "</span></div>";
+        lastDay = day;
+        prevSpeaker = null;
+      }
+      //: The speaker identity in a private chat is the contact; in a group it
+      //: changes per message and is what the grouping follows.
+      const speakerKey = state.chat.isGroup
+        ? String(ev.sender || "")
+        : String(state.chat.key || "");
+      const startsGroup = speakerKey !== prevSpeaker;
+      const next = events[i + 1];
+      const nextSame =
+        next &&
+        dayKey(next.happened_at) === day &&
+        String(state.chat.isGroup ? next.sender : state.chat.key) === speakerKey;
+      const endsGroup = !nextSame;
+      prevSpeaker = speakerKey;
+
+      out += messageHtml(ev, {
+        startsGroup: startsGroup,
+        endsGroup: endsGroup,
+      });
+    }
+    return out;
+  }
   async function deleteFromThread(eventId, button) {
     if (!window.confirm("删除这条消息？它会从对话、事件列表与回复生成里消失。")) {
       return;
@@ -3936,29 +4131,56 @@
     }
   }
 
-  function messageHtml(ev) {
+  function messageHtml(ev, opts) {
+    const o = opts || {};
     const ready = ev.status === "ready";
     // In a group the speaker is not the conversation; without a label the
-    // thread reads as one anonymous voice.
-    const speaker = state.chat.isGroup
-      ? '<div class="msg-sender">' + esc(ev.sender_name || ev.sender) + "</div>"
+    // thread reads as one anonymous voice. Only the first message of a run
+    // repeats it.
+    const showName = state.chat.isGroup && o.startsGroup;
+    const name = ev.sender_name || ev.sender;
+    const media = mediaHtml(ev, { small: true });
+    //: A media message often carries only a "[图片] " / "[视频] " prefix and
+    //: a reading. Showing the raw prefix as text reads as noise beside the
+    //: actual picture, so it is dropped when there is media to show.
+    let content = ev.content || "";
+    if (media) content = content.replace(/^\[(图片|语音|视频)\]\s*/, "");
+
+    const head = showName
+      ? '<div class="msg-name">' + esc(name) + "</div>"
       : "";
-    return (
-      '<div class="msg-row">' +
-      speaker +
-      '<div class="bubble">' + esc(ev.content) +
-      mediaHtml(ev, { small: true }) + "</div>" +
-      '<div class="msg-meta">' + esc(fmtTime(ev.happened_at)) +
-      ' · <span class="msg-status">' + esc(ev.status) + "</span>" +
+    // A private chat has one voice, so an avatar on every line is decoration.
+    // A group needs it: it is the only thing that says who is talking.
+    const avatar = state.chat.isGroup && o.startsGroup
+      ? avatarHtml(name, state.chat.platform)
+      : "";
+
+    const actions =
+      '<span class="msg-actions">' +
       (ready
-        ? ' · <button class="btn small" data-gen="' + ev.id + '">生成回复</button>'
+        ? '<button class="msg-action" data-gen="' + ev.id + '" title="生成回复">回复</button>'
         : "") +
-      ' · <button class="btn small ghost danger" data-delete-thread="' +
-      ev.id +
-      '">删除</button>' +
-      "</div>" +
+      '<button class="msg-action danger" data-delete-thread="' + ev.id +
+      '" title="删除这条消息">删除</button></span>';
+
+    const statusNote =
+      ev.status && ev.status !== "ready"
+        ? '<span class="msg-status ' + esc(ev.status) + '">' + esc(ev.status) + "</span>"
+        : "";
+
+    return (
+      '<div class="msg' + (o.startsGroup ? " starts" : "") +
+      (o.endsGroup ? " ends" : "") + '">' +
+      avatar +
+      '<div class="msg-body">' + head +
+      '<div class="bubble">' + esc(content) + media + "</div>" +
+      (o.endsGroup
+        ? '<div class="msg-meta">' +
+          '<span class="msg-time">' + esc(clockTime(ev.happened_at)) + "</span>" +
+          statusNote + actions + "</div>"
+        : "") +
       '<div class="replies" data-replies-for="' + ev.id + '"></div>' +
-      "</div>"
+      "</div></div>"
     );
   }
 

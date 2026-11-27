@@ -993,66 +993,130 @@ body {
 
 /* ---------- chat ---------- */
 
+/* The console is a document; a chat is an application. This view fills the
+   viewport instead of scrolling the page, so the list and the thread each get
+   their own scroll and the composer stays put while the thread runs past it.
+   ``--chrome`` is everything above the chat box (topbar, hint, tabs) plus the
+   page's bottom padding; 100dvh tracks a mobile browser's toolbar instead of
+   overflowing behind it the way 100vh does. */
 .chat {
+  --chrome: 218px;
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 0;
+  height: calc(100dvh - var(--chrome));
+  min-height: 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
 }
 
+/* ---------- conversation list ---------- */
+
 .chat-list {
-  position: sticky;
-  top: 84px;
-  max-height: calc(100vh - 120px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.chat-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 14px 10px;
+}
+
+.chat-list-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.chat-search {
+  padding: 0 12px 10px;
+}
+
+.chat-search input {
+  width: 100%;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.chat-search input:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.chat-list-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  padding: 0 8px 10px;
 }
 
 .conv {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: flex-start;
+  gap: 10px;
   width: 100%;
   text-align: left;
-  padding: 10px 11px;
+  padding: 10px;
+  margin-bottom: 2px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   font-family: inherit;
   cursor: pointer;
+  transition: background 0.12s ease;
 }
 
 .conv:hover {
-  background: var(--surface-2);
+  background: rgba(47, 111, 235, 0.05);
 }
 
 .conv.active {
-  background: var(--accent-soft);
-  border-color: #c9d8f5;
+  background: var(--surface);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(20, 28, 40, 0.05);
+}
+
+.conv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
 .conv-top {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13.5px;
 }
 
-.conv-platform {
+.conv-top strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-time {
+  flex: none;
   color: var(--faint);
   font-size: 11px;
-}
-
-.conv-group {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 600;
-  vertical-align: 1px;
 }
 
 .conv-preview {
@@ -1063,29 +1127,259 @@ body {
   white-space: nowrap;
 }
 
-.conv-meta {
+.conv-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
   color: var(--faint);
   font-size: 11px;
 }
 
-.msg-row {
-  margin-bottom: 16px;
+.conv-group {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+/* ---------- message flow ---------- */
+
+.chat-thread {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.chat-thread-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex: none;
+}
+
+.chat-thread-id {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.chat-thread-placeholder {
+  color: var(--faint);
+  font-size: 13.5px;
+}
+
+.chat-thread-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-thread-meta strong {
+  font-size: 14.5px;
+  font-weight: 650;
+}
+
+.chat-thread-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.chat-thread-sub .mono {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.chat-thread-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px 20px;
+  background: var(--bg);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(28, 32, 39, 0.045) 1px,
+    transparent 0
+  );
+  background-size: 18px 18px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* A short conversation rests just above the composer instead of floating at
+   the top of a tall empty pane; margin-top:auto does that without breaking
+   scroll for a long one. */
+.thread-stack {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- avatars ---------- */
+
+/* A tinted disc with initials: the colour is derived from the name so a person
+   keeps the same one, and nothing extra has to be stored or fetched. */
+.avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: hsl(var(--hue, 210) 62% 92%);
+  color: hsl(var(--hue, 210) 55% 34%);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.avatar.lg {
+  width: 40px;
+  height: 40px;
+  font-size: 14px;
+}
+
+/* The platform pill sits beside the name: a thread is a Telegram or a
+   WhatsApp thread, and that should be legible before reading a label. */
+.conv .avatar {
+  position: relative;
+}
+
+.platform-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.platform-pill.tg {
+  background: #e3f0ff;
+  color: #1160a8;
+}
+
+.platform-pill.wa {
+  background: #e2f6e9;
+  color: #1c7c46;
+}
+
+.platform-pill.fb {
+  background: #e7ecff;
+  color: #3b41b8;
+}
+
+.platform-pill.file {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.platform-pill.group {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---------- day separator ---------- */
+
+.day-sep {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 14px 0 12px;
+}
+
+.day-sep span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(28, 32, 39, 0.06);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+/* ---------- a message ---------- */
+
+/* A message row spans the pane; the bubble inside it caps at a readable
+   width. Letting the row itself be the capped element pushed a full-width
+   block to the left edge and made every private message hug the border. */
+.msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 2px;
+}
+
+/*: An avatar sits beside the bubble's top, not its bottom: a multi-line
+   message otherwise drags its own face out of line with the name above it. */
+.msg .avatar {
+  margin-top: 2px;
+}
+
+.msg.starts {
+  margin-top: 10px;
+}
+
+.msg-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: min(76%, 560px);
+}
+
+.msg-name {
+  margin-bottom: 3px;
+  padding-left: 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .bubble {
-  background: var(--surface-2);
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 14px;
+  padding: 9px 13px;
   font-size: 13.5px;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
+  box-shadow: 0 1px 1px rgba(20, 28, 40, 0.04);
 }
 
-.msg-sender {
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 3px;
+/* Consecutive messages from one speaker share one rounded shape — the tail
+   corners square off in the middle of a run, so a burst reads as one block. */
+.msg:not(.starts) .bubble {
+  border-top-left-radius: 5px;
+}
+
+.msg:not(.ends) .bubble {
+  border-bottom-left-radius: 5px;
 }
 
 .msg-meta {
@@ -1093,9 +1387,67 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 5px;
+  min-height: 18px;
+  margin-top: 3px;
+  padding-left: 2px;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: 11px;
+}
+
+.msg-time {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Actions stay out of the way until the reader is on the message; a wall of
+   buttons under every line is what made the old view hard to scan. */
+.msg-actions {
+  display: inline-flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.msg:hover .msg-actions,
+.msg:focus-within .msg-actions {
+  opacity: 1;
+}
+
+.msg-action {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.msg-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.msg-action.danger:hover {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.msg-status {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+}
+
+.msg-status.analyzing,
+.msg-status.received {
+  background: var(--working-soft);
+  color: var(--working);
+}
+
+.msg-status.analysis_failed {
+  background: var(--bad-soft);
+  color: var(--bad);
 }
 
 .replies {
@@ -1110,6 +1462,7 @@ body {
   align-items: center;
   gap: 10px;
   border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
   border-radius: var(--radius-sm);
   background: var(--surface);
   padding: 8px 10px;
@@ -1122,30 +1475,93 @@ body {
   word-break: break-word;
 }
 
-.composer {
+/* ---------- empty states ---------- */
+
+.chat-empty {
   display: flex;
-  gap: 10px;
-  align-items: flex-end;
-  margin-top: 14px;
-  padding-top: 14px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 220px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.chat-empty.small {
+  min-height: 160px;
+  padding: 24px 12px;
+}
+
+.chat-empty-art {
+  font-size: 30px;
+  opacity: 0.55;
+}
+
+.chat-empty p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.chat-empty span {
+  font-size: 11.5px;
+}
+
+/* ---------- composer ---------- */
+
+.composer {
+  flex: none;
   border-top: 1px solid var(--border);
+  background: var(--surface);
+  padding: 10px 14px 12px;
 }
 
 .composer[hidden] {
   display: none;
 }
 
+.composer-attach {
+  padding-bottom: 8px;
+}
+
+.composer-attach[hidden] {
+  display: none;
+}
+
+.composer-attach select {
+  width: 100%;
+  max-width: 320px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
 .composer textarea {
   flex: 1;
-  resize: vertical;
-  min-height: 44px;
+  resize: none;
+  min-height: 38px;
+  max-height: 160px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  border-radius: 18px;
+  padding: 8px 14px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.5;
   background: var(--surface-2);
   color: var(--text);
+  overflow-y: auto;
 }
 
 .composer textarea:focus {
@@ -1154,13 +1570,84 @@ body {
   background: var(--surface);
 }
 
-@media (max-width: 820px) {
+.composer .btn.send {
+  flex: none;
+  border-radius: 999px;
+  padding: 8px 20px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 860px) {
+  /* One column: the list on top, the thread below. The list gets a fixed
+     ceiling so a busy inbox cannot push the conversation out of reach, and
+     the thread keeps enough height for the composer to stay on screen. */
   .chat {
+    --chrome: 200px;
     grid-template-columns: minmax(0, 1fr);
+    min-height: 460px;
   }
   .chat-list {
-    position: static;
-    max-height: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+    /* A horizontal strip of conversations, not half the screen: on a phone a
+       vertical list would leave almost nothing for the thread. */
+    max-height: 132px;
+  }
+  .chat-list-head,
+  .chat-search {
+    display: none;
+  }
+  .chat-list-body {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 0 10px 10px;
+  }
+  .conv {
+    flex: none;
+    width: 232px;
+    margin-bottom: 0;
+  }
+  .chat-thread {
+    min-height: 0;
+    flex: 1;
+  }
+  .msg-body {
+    max-width: 88%;
   }
 }
 
