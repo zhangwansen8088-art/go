@@ -27,6 +27,8 @@ import json
 import logging
 import uuid
 
+import httpx
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
@@ -518,10 +520,18 @@ async def send_voice(
     owner = user_id if user_id is not None else guard_conf["user_id"]
     body = SendRequest(to=to, text="", user_id=owner)
 
+    # Telegram renders only OGG/OPUS as a voice bubble; anything else lands as
+    # an audio file with a play button and no duration. Browsers record Opus in
+    # a WebM or Ogg container, so the bytes are re-containerised before sending.
+    # Conversion failing is not fatal: the original still sends.
+    bubble = _as_ogg_opus(blob)
+    send_bytes = bubble if bubble is not None else blob
+    media_type = "audio/ogg" if send_bytes[:4] == b"OggS" else "audio/webm"
+
     try:
         from app.gateways import telegram
 
-        result = telegram.send_voice(to.strip(), blob)
+        result = telegram.send_voice(to.strip(), send_bytes)
     except RuntimeError as exc:
         # The placeholder is passed here too: a failed voice note that records
         # itself as "（图片）" tells the reader the wrong thing about what they
@@ -544,10 +554,48 @@ async def send_voice(
         to.strip(),
         "（语音）",
         status="sent",
-        image=blob,
-        image_type="audio/ogg",
+        image=send_bytes,
+        image_type=media_type,
     )
     return {"sent": True, "platform": platform, "result": result}
+
+
+def _as_ogg_opus(blob: bytes) -> bytes | None:
+    """The recording as OGG/OPUS, or ``None`` when it cannot be converted.
+
+    The api image carries no ffmpeg; the video sidecar does, and already exists
+    for video. Asking it keeps a second copy of ffmpeg out of the api image and
+    costs one HTTP call. Unreachable sidecar, a refusal, or an already-Ogg input
+    all fall back to the original bytes.
+    """
+    from app.config import settings
+
+    base = getattr(settings, "video_base_url", None)
+    if not base:
+        return None
+    if blob[:4] == b"OggS":
+        return None  # already the target container
+
+    try:
+        response = httpx.post(
+            base.rstrip("/") + "/transcode-voice",
+            content=blob,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=60.0,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("voice transcode unreachable: %s", exc)
+        return None
+
+    if response.status_code >= 400:
+        logger.warning("voice transcode returned %s", response.status_code)
+        return None
+    body = response.content
+    if not body or body[:4] != b"OggS":
+        # The sidecar answers 200 with a JSON refusal when it cannot convert.
+        logger.info("voice transcode did not produce ogg; sending as recorded")
+        return None
+    return body
 
 
 def _image_content_type(image: bytes | None) -> str:
