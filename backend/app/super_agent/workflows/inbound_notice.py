@@ -11,6 +11,7 @@ mean "sent nothing", and none of them fail the task.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,6 +23,8 @@ from app.models.event import Event
 from app.models.source import DataSource
 from app.models.task import Task
 from app.notify import platform_label
+
+logger = logging.getLogger(__name__)
 
 #: Telegram allows 4096; keep the notice short on purpose.
 MAX_CHARS = 300
@@ -43,7 +46,22 @@ def _settings():
 
 
 def _send(chat_id: str, text: str) -> None:
-    telegram.send_text(chat_id, text)
+    """Hand the notice to Telegram, and record that we did.
+
+    The task records ``sent=True`` as soon as this returns, so without these
+    lines a Telegram outage produced a "succeeded" task, no message, and
+    nothing anywhere saying why. The text is deliberately not logged: it is the
+    user's message content, and log files get copied around.
+    """
+    logger.info("inbound notice: sending %d chars to chat %s", len(text), chat_id)
+    try:
+        telegram.send_text(chat_id, text)
+    except Exception:
+        logger.warning(
+            "inbound notice: send to chat %s failed", chat_id, exc_info=True
+        )
+        raise
+    logger.info("inbound notice: sent to chat %s", chat_id)
 
 
 def _zone() -> ZoneInfo:

@@ -77,6 +77,10 @@ def check(ip: str) -> None:
         telegram.send_text(settings.notify_chat_id, _message(ip))
     except Exception:
         logger.exception("login alert for %s could not be sent", ip)
+    else:
+        logger.info(
+            "login alert: sent to chat %s for %s", settings.notify_chat_id, ip
+        )
 
 
 def forget(ip: str) -> None:

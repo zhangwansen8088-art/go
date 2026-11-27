@@ -276,6 +276,10 @@ def _notify(user_id: int, day: str, candidates: int, conflicts: int) -> None:
         telegram.send_text(chat_id, text)
     except Exception:
         logger.exception("daily tidy notify failed; proposals are already stored")
+    else:
+        # The proposals are the product and are already stored; this line
+        # exists so "did last night's summary reach me?" has an answer.
+        logger.info("daily tidy notify: sent to chat %s", chat_id)
 
 
 def run(session: Session, task: Task) -> TidyResult:
