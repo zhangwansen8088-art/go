@@ -10,6 +10,8 @@ when it comes back. A digest with no matching pair is a failure the logs can
 show.
 """
 
+import re
+
 import pytest
 
 
@@ -86,3 +88,35 @@ def test_a_failed_send_is_logged_as_a_failure(monkeypatch, caplog):
         "999" in rec.message and "failed" in rec.message.lower()
         for rec in caplog.records
     )
+
+
+# --------------------------------------------------------------------------
+# the token must not reach the logs
+# --------------------------------------------------------------------------
+
+#: A Telegram request URL carries the bot token as ``/bot<digits>:<secret>``.
+#: Matching the *shape* avoids putting a real credential into a test file while
+#: still catching a leak of any token.
+_TOKEN_SHAPE = re.compile(r"/bot\d{6,}:[A-Za-z0-9_-]{20,}")
+
+
+def test_no_log_line_carries_the_bot_token(monkeypatch, caplog):
+    """httpx logs the full request URL at INFO, and a Telegram URL contains the
+    bot token. Every entry point raises httpx to WARNING for that reason; this
+    pins it, because one debug-level run is enough to leak a live credential
+    into a log file that gets copied around.
+    """
+    import logging
+
+    from app import main as app_main
+
+    app_main._configure_logging()
+
+    httpx_logger = logging.getLogger("httpx")
+    assert httpx_logger.level >= logging.WARNING
+
+    from app.super_agent import workflows  # noqa: F401  (ensures the module loads)
+
+    for record in caplog.records:
+        text = record.getMessage()
+        assert not _TOKEN_SHAPE.search(text), "a bot token reached the log output"
