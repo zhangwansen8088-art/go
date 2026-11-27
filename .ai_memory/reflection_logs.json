@@ -827,5 +827,25 @@
       "never_do_again": "在容器里做诊断时不要全局开 INFO 看 httpx 日志：Telegram/短信类 API 的 token 常直接写在 URL 路径里。要看应用日志只开 app.* 的 logger，httpx 保持 WARNING。",
       "best_practice_learned": "验证通知类功能分三层：配置齐不齐（读 env）、链路通不通（发一条真实消息看 200）、触发器灵不灵（造状态后调 check 并看日志行）。三层都过才算验证完。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "judgement",
+    "scope": "project",
+    "target": "~/super-agent-backup.sh 的运行身份（cron 用 ubuntu）",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-27T13:50:00Z",
+    "evidence": "手动 sudo /home/ubuntu/super-agent-backup.sh 连续两次报 `Host key verification failed` / exit 255；查 /root/.ssh/known_hosts 根本不存在。改用 /home/ubuntu/super-agent-backup.sh（不带 sudo，与 crontab `7 * * * * /home/ubuntu/...` 一致）后四项全 OK。",
+    "task_description": "验证媒体备份完整性时顺带跑了手动备份，误用 sudo 导致异地同步失败；定位到是运行身份不同（root 没有 known_hosts），按 cron 的方式重跑确认备份本身没问题，并核对异地副本与本地快照逐文件一致（只差脚本刻意排除的 .root_password/.root_user）。",
+    "detours_and_failures": [
+      "先误以为 backup_key 丢失（ls 用了 *.pem *.id_* 通配符匹配不到 backup_key），实际文件在。",
+      "又误以为 bak 别名失效，实际脚本用的是 IP 直连，与别名无关。",
+      "真正的差别是 sudo 让 rsync 以 root 身份连 SSH，而 root 的 known_hosts 是空的。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "手动复现定时任务前先看 crontab 用的是哪个用户；用不同身份跑会引入与被测对象无关的失败（这里是 root 缺 known_hosts），白白怀疑一轮备份脚本。",
+      "best_practice_learned": "备份验证要看三样：本机快照、异地副本、以及两者逐文件比对。只看「同步成功」的日志行会漏掉「同步了但内容不全」，这次是 comm 比对才确认业务文件一个没少。"
+    }
   }
 ]
