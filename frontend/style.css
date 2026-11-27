@@ -1063,16 +1063,22 @@ body {
   padding: 0 8px 10px;
 }
 
+/* A conversation row is a full-bleed list item, not a floating card: the
+   selected one is marked by an accent bar down its left edge, the way a
+   mailbox or a support inbox marks it. Cards made the list read as a stack of
+   unrelated objects rather than one scrollable list. */
 .conv {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   width: 100%;
   text-align: left;
-  padding: 10px;
-  margin-bottom: 2px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  padding: 11px 12px 11px 13px;
+  margin: 0;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
   background: transparent;
   color: inherit;
   font-family: inherit;
@@ -1081,13 +1087,12 @@ body {
 }
 
 .conv:hover {
-  background: rgba(47, 111, 235, 0.05);
+  background: var(--surface-2);
 }
 
 .conv.active {
-  background: var(--surface);
-  border-color: var(--border);
-  box-shadow: 0 1px 2px rgba(20, 28, 40, 0.05);
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
 }
 
 .conv-body {
@@ -1335,6 +1340,41 @@ body {
   margin-top: 2px;
 }
 
+/* Our own messages sit on the right, mirroring the left-hand side: same
+   avatar column, name above, bubble tinted with the accent. The side is the
+   strongest signal in a conversation and is what the eye looks for first. */
+.msg.mine {
+  flex-direction: row-reverse;
+}
+
+.msg.mine .msg-body {
+  align-items: flex-end;
+}
+
+.msg.mine .msg-name,
+.msg.mine .msg-meta {
+  justify-content: flex-end;
+}
+
+.msg.mine .msg-meta {
+  padding-right: 2px;
+}
+
+.msg.mine .bubble {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* A reply that never went out must not look like one that did: the accent
+   fill says "sent", so a failure swaps it for an outline in the error colour
+   and keeps the text readable. */
+.msg.mine.failed .bubble {
+  background: var(--bad-soft);
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
 /*: An avatar sits beside the bubble's top, not its bottom: a multi-line
    message otherwise drags its own face out of line with the name above it. */
 .msg .avatar {
@@ -1373,13 +1413,25 @@ body {
 }
 
 /* Consecutive messages from one speaker share one rounded shape — the tail
-   corners square off in the middle of a run, so a burst reads as one block. */
+   corners square off in the middle of a run, so a burst reads as one block.
+   On our own side the squared corners are the right-hand ones, mirroring
+   the bubble. */
 .msg:not(.starts) .bubble {
   border-top-left-radius: 5px;
 }
 
 .msg:not(.ends) .bubble {
   border-bottom-left-radius: 5px;
+}
+
+.msg.mine:not(.starts) .bubble {
+  border-top-left-radius: 14px;
+  border-top-right-radius: 5px;
+}
+
+.msg.mine:not(.ends) .bubble {
+  border-bottom-left-radius: 14px;
+  border-bottom-right-radius: 5px;
 }
 
 .msg-meta {

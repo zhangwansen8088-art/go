@@ -60,6 +60,9 @@
     eventsStatus: "",
     chat: { key: null, display: null, isGroup: false, platform: null },
     conversations: [],
+    //: Our own sent messages for the open thread, fetched alongside the
+    //: received ones. Kept on state so a re-render keeps both halves.
+    outbound: [],
     chatFilter: "",
     memoryIndex: null, // id -> content, fetched lazily for candidates
   };
@@ -3720,6 +3723,15 @@
 
   const SENDABLE = ["telegram", "whatsapp", "facebook"];
 
+  //: What each analysis state means to a reader. The raw values are internal
+  //: names; a thread that says "analysis_failed" under a message is talking to
+  //: the machine, not to the person.
+  const STATUS_LABEL = {
+    received: "已收到",
+    analyzing: "分析中",
+    analysis_failed: "分析失败",
+  };
+
   // Platform → a short Chinese label and the colour token the avatar uses, so
   // a thread is recognisable before reading a word of it.
   const PLATFORM_META = {
@@ -4037,26 +4049,54 @@
       const scope = state.chat.isGroup
         ? "&chat_id=" + encodeURIComponent(state.chat.key)
         : "&sender=" + encodeURIComponent(state.chat.key);
-      events = await api(
-        "/api/events?user_id=" + encodeURIComponent(state.userId) + scope
-      );
+      // Both halves of the conversation, in one request each: what came in
+      // (events) and what went out (outbound_messages). A thread with only
+      // the other person's side is not a conversation.
+      const results = await Promise.all([
+        api("/api/events?user_id=" + encodeURIComponent(state.userId) + scope),
+        api(
+          "/api/conversations/" +
+            encodeURIComponent(state.chat.key) +
+            "/outbound?user_id=" +
+            encodeURIComponent(state.userId)
+        ).catch(function () {
+          // A thread still reads without our side of it; losing the outbound
+          // half must not blank the page.
+          return [];
+        }),
+      ]);
+      events = results[0];
+      state.outbound = results[1] || [];
     } catch (err) {
       body.innerHTML = '<div class="empty">读取失败：' + esc(err.message) + "</div>";
       return;
     }
-    if (!events.length) {
+    if (!events.length && !state.outbound.length) {
       body.innerHTML =
         '<div class="chat-empty"><div class="chat-empty-art" aria-hidden="true">🕊</div>' +
         "<p>这个对话还没有消息</p></div>";
       return;
     }
-    // The API returns newest first; a thread reads oldest first.
-    events = events.slice().reverse();
+    // Both lists arrive newest first; a thread reads oldest first. Merging by
+    // time (not concatenating) is what puts our reply between their two
+    // messages instead of after everything they said.
+    const merged = events
+      .map(function (e) {
+        return Object.assign({}, e, { direction: "in" });
+      })
+      .concat(state.outbound)
+      .sort(function (a, b) {
+        const at = new Date(a.happened_at).getTime();
+        const bt = new Date(b.happened_at).getTime();
+        if (at !== bt) return at - bt;
+        // A tie is our reply to their message: show theirs first.
+        return (a.direction === "out" ? 1 : 0) - (b.direction === "out" ? 1 : 0);
+      });
     // An inner wrapper is what sticks to the bottom: a short conversation sits
     // just above the composer, as in any chat app, while a long one scrolls
     // normally. Putting justify-content:flex-end on the scroller itself would
     // clip the top of a long thread instead.
-    body.innerHTML = '<div class="thread-stack">' + threadHtml(events) + "</div>";
+    body.innerHTML = '<div class="thread-stack">' + threadHtml(merged) + "</div>";
     $$("[data-gen]", body).forEach(function (btn) {
       btn.addEventListener("click", function () {
         generateReplies(Number(btn.dataset.gen));
@@ -4071,13 +4111,13 @@
   }
 
   //: A day heading, then that day's messages. Two consecutive messages from
-  //: one speaker collapse into a group: only the first carries the name and
+  //: one side collapse into a group: only the first carries the name and
   //: avatar, and only the last carries the time and actions — so a burst of
   //: short lines reads as one thought instead of a wall of repeated chrome.
   function threadHtml(events) {
     let out = "";
     let lastDay = null;
-    let prevSpeaker = null;
+    let prevSide = null;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       const day = dayKey(ev.happened_at);
@@ -4086,21 +4126,30 @@
           '<div class="day-sep"><span>' + esc(dayLabel(ev.happened_at)) +
           "</span></div>";
         lastDay = day;
-        prevSpeaker = null;
+        prevSide = null;
       }
-      //: The speaker identity in a private chat is the contact; in a group it
-      //: changes per message and is what the grouping follows.
-      const speakerKey = state.chat.isGroup
-        ? String(ev.sender || "")
-        : String(state.chat.key || "");
-      const startsGroup = speakerKey !== prevSpeaker;
+      //: Grouping follows the side, and in a group it also follows the
+      //: speaker: two people talking in one room must not merge into one run.
+      const side = ev.direction === "out" ? "out" : "in";
+      const speakerKey =
+        side === "out"
+          ? "out"
+          : state.chat.isGroup
+            ? "in:" + String(ev.sender || "")
+            : "in";
+      const startsGroup = speakerKey !== prevSide;
       const next = events[i + 1];
-      const nextSame =
-        next &&
-        dayKey(next.happened_at) === day &&
-        String(state.chat.isGroup ? next.sender : state.chat.key) === speakerKey;
+      const nextSide = next ? (next.direction === "out" ? "out" : "in") : null;
+      const nextKey = next
+        ? nextSide === "out"
+          ? "out"
+          : state.chat.isGroup
+            ? "in:" + String(next.sender || "")
+            : "in"
+        : null;
+      const nextSame = next && dayKey(next.happened_at) === day && nextKey === speakerKey;
       const endsGroup = !nextSame;
-      prevSpeaker = speakerKey;
+      prevSide = speakerKey;
 
       out += messageHtml(ev, {
         startsGroup: startsGroup,
@@ -4137,8 +4186,11 @@
     // In a group the speaker is not the conversation; without a label the
     // thread reads as one anonymous voice. Only the first message of a run
     // repeats it.
+    const mine = ev.direction === "out";
+    //: In a group every run is labelled, including ours — "我" is the label,
+    //: because an unlabelled bubble in a room of three voices has no owner.
+    const name = mine ? "我" : ev.sender_name || ev.sender;
     const showName = state.chat.isGroup && o.startsGroup;
-    const name = ev.sender_name || ev.sender;
     const media = mediaHtml(ev, { small: true });
     //: A media message often carries only a "[图片] " / "[视频] " prefix and
     //: a reading. Showing the raw prefix as text reads as noise beside the
@@ -4149,27 +4201,35 @@
     const head = showName
       ? '<div class="msg-name">' + esc(name) + "</div>"
       : "";
-    // A private chat has one voice, so an avatar on every line is decoration.
-    // A group needs it: it is the only thing that says who is talking.
-    const avatar = state.chat.isGroup && o.startsGroup
-      ? avatarHtml(name, state.chat.platform)
-      : "";
+    //: Our own messages have no one to identify — the avatar column is what
+    //: tells the reader which side a bubble belongs to. It is drawn once per
+    //: run: a face on every bubble in a burst is noise, and the side is
+    //: already unambiguous from the bubble's position and colour.
+    const avatar = o.startsGroup ? avatarHtml(name, state.chat.platform) : "";
 
-    const actions =
-      '<span class="msg-actions">' +
-      (ready
-        ? '<button class="msg-action" data-gen="' + ev.id + '" title="生成回复">回复</button>'
-        : "") +
-      '<button class="msg-action danger" data-delete-thread="' + ev.id +
-      '" title="删除这条消息">删除</button></span>';
+    //: Actions only exist for what arrived: there is nothing to reply to on a
+    //: message we sent, and deleting it would misrepresent history.
+    const actions = mine
+      ? ""
+      : '<span class="msg-actions">' +
+        (ready
+          ? '<button class="msg-action" data-gen="' + ev.id + '" title="生成回复">回复</button>'
+          : "") +
+        '<button class="msg-action danger" data-delete-thread="' + ev.id +
+        '" title="删除这条消息">删除</button></span>';
 
     const statusNote =
-      ev.status && ev.status !== "ready"
-        ? '<span class="msg-status ' + esc(ev.status) + '">' + esc(ev.status) + "</span>"
-        : "";
+      mine && ev.status === "failed"
+        ? '<span class="msg-status analysis_failed">发送失败</span>'
+        : ev.status && ev.status !== "ready" && !mine
+          ? '<span class="msg-status ' + esc(ev.status) + '">' +
+            esc(STATUS_LABEL[ev.status] || ev.status) + "</span>"
+          : "";
 
     return (
-      '<div class="msg' + (o.startsGroup ? " starts" : "") +
+      '<div class="msg' + (mine ? " mine" : "") +
+      (mine && ev.status === "failed" ? " failed" : "") +
+      (o.startsGroup ? " starts" : "") +
       (o.endsGroup ? " ends" : "") + '">' +
       avatar +
       '<div class="msg-body">' + head +
@@ -4179,7 +4239,9 @@
           '<span class="msg-time">' + esc(clockTime(ev.happened_at)) + "</span>" +
           statusNote + actions + "</div>"
         : "") +
-      '<div class="replies" data-replies-for="' + ev.id + '"></div>' +
+      (mine
+        ? ""
+        : '<div class="replies" data-replies-for="' + ev.id + '"></div>') +
       "</div></div>"
     );
   }

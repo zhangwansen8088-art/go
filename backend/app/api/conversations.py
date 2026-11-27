@@ -11,12 +11,14 @@ Soft-deleted events are excluded everywhere, matching the event list.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from app import auth
 from app.db import get_session
 from app.models.event import Event
+from app.models.outbound_message import OutboundMessage
 from app.models.source import DataSource
 
 router = APIRouter(prefix="/api", tags=["conversations"])
@@ -90,3 +92,54 @@ def list_conversations(
             }
         )
     return result
+
+
+@router.get("/conversations/{key}/outbound")
+def list_outbound(
+    key: str,
+    request: Request,
+    user_id: int,
+    limit: int = Query(200, ge=1, le=500),
+    session: Session = Depends(get_session),
+) -> list[dict[str, object]]:
+    """What this user sent into one conversation, oldest first.
+
+    A thread that shows only the other person's half is not a conversation:
+    every reply the assistant drafted, sent, or failed to send vanished from
+    the page that produced it. ``outbound_messages`` already records each
+    attempt — this reads that record back.
+
+    ``to_handle`` is what the message was sent to, and the conversation key is
+    that same identity (the contact's id in a private chat, the group id in a
+    group), so the match is exact rather than a fuzzy join.
+
+    A failed send is included on purpose: the operator is looking at this page
+    to find out what happened, and hiding the failure would be the opposite of
+    that. ``status`` tells them which it was.
+    """
+    auth.ensure_self(user_id, request)
+    rows = session.execute(
+        select(OutboundMessage)
+        .where(
+            OutboundMessage.user_id == user_id,
+            OutboundMessage.to_handle == key,
+        )
+        # Newest first with a limit, then reversed below: "the last N" is what
+        # a limit means here, and the caller still gets oldest-first order.
+        .order_by(OutboundMessage.created_at.desc(), OutboundMessage.id.desc())
+        .limit(limit)
+    ).scalars()
+
+    return [
+        {
+            "id": row.id,
+            "content": row.content,
+            "platform": row.platform,
+            "status": row.status,
+            "happened_at": row.created_at,
+            "direction": "out",
+            "event_id": row.event_id,
+            "contact_id": row.contact_id,
+        }
+        for row in reversed(list(rows))
+    ]

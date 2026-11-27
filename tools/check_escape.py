@@ -36,11 +36,18 @@ SAFE_CONTEXTS = (
 #: rule cannot follow the assignment. Every entry was checked by hand: the
 #: escaping is in the expression that finally builds the HTML.
 ASSIGNED_THEN_ESCAPED = {
-    "const name = ev.sender_name || ev.sender;",  # → esc(name)
     'let content = ev.content || "";',            # → esc(content)
     '? String(ev.sender || "")',                  # only compared, never HTML
+    '? "in:" + String(ev.sender || "")',          # grouping key, only compared
     "avatarHtml(row.display, row.platform) +",    # esc() runs inside avatarHtml
 }
+
+#: Lines whose exact text varies (a ternary in a local assignment) but whose
+#: escaping is still in the expression that builds the HTML. Matched by shape,
+#: because pinning the whole line breaks whenever the surrounding code moves.
+ASSIGNED_THEN_ESCAPED_PATTERNS = (
+    re.compile(r"^const name = .*ev\.sender_name \|\| ev\.sender;$"),  # → esc(name)
+)
 
 
 def main() -> int:
@@ -83,6 +90,8 @@ def main() -> int:
         # assignment, so these are named explicitly — each one was checked by
         # hand and the escaping is in the enclosing expression.
         if line.strip() in ASSIGNED_THEN_ESCAPED:
+            continue
+        if any(p.match(line.strip()) for p in ASSIGNED_THEN_ESCAPED_PATTERNS):
             continue
         suspects.append(f"app.js:{index}: {line.strip()[:90]}")
 

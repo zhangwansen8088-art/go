@@ -8,7 +8,11 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%232f6feb'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="style.css" />
+    <!-- The version query string is what makes a deploy visible: without it a
+         browser keeps serving the old style.css/app.js from cache and a
+         redesigned page renders as unstyled HTML. Bump both when either file
+         changes. -->
+    <link rel="stylesheet" href="style.css?v=20261127-1345" />
   </head>
   <body>
     <header class="topbar">
@@ -46,6 +50,6 @@
       <span id="api-base"></span>
     </footer>
 
-    <script src="app.js"></script>
+    <script src="app.js?v=20261127-1345"></script>
   </body>
 </html>
