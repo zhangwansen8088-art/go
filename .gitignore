@@ -7,6 +7,10 @@ node_modules/
 # Host-side database dumps from scripts/backup.sh
 backups/
 
+# Archived server .bak files pulled down before cleaning the deploy box.
+# They carry .env snapshots — credentials — so they must never be committed.
+.backups/
+
 # Local runtime state of the reflection log and the design hook cache
 .ai_memory/.reflection_logs.lock
 .impeccable/hook.cache.json
