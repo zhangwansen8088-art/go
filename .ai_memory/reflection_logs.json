@@ -905,5 +905,24 @@
       "never_do_again": "为多平台做同一个功能时，先查每个平台「接受什么格式」，不要假设一种格式通吃；上传成功不等于对方能播放。",
       "best_practice_learned": "转码服务加一个 format 参数比写两套端点好：入口统一、能力集中在一处，调用方只说明想要什么容器。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "defect",
+    "scope": "project",
+    "target": "deploy/sidecars/video_server.py do_POST 的路由判断",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-28T01:20:00Z",
+    "evidence": "api 日志 `voice transcode returned 404`；在容器内直接探测：/transcode-voice 返回 200，/transcode-voice?format=mp3 返回 404。原因是 BaseHTTPRequestHandler 的 self.path 含查询串，`self.path.rstrip('/')` 与 '/transcode-voice' 比较不相等。",
+    "task_description": "修 sidecar 带查询串时路由失配：改用 urlparse(self.path).path 比较；补 5 个走真实 HTTP 的路由测试并纳入镜像构建时执行。",
+    "detours_and_failures": [
+      "同一轮里还遇到 Meta 侧 `API access blocked` (code 200 / subcode 5258005)，两个 token 连 /me 和 debug_token 都被拒 —— 这是应用级封锁，不是代码问题，无法在代码侧解决。",
+      "先前只测了不带参数的 /transcode-voice，所以路由 bug 没暴露；带参数的路径才是实际调用方式。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "写 HTTP 路由时永远用解析后的 path 比较，不要直接比 self.path；测试要覆盖「带查询参数」的真实调用形态，而不是只测最干净的路径。",
+      "best_practice_learned": "外部 API 报错要先分清「我们的 bug」和「对方的限制」：同一条链路里一个 404 是自己的路由问题（能修），一个 API access blocked 是对方账号/应用状态（修不了，要交给用户）。分开报告，别混成一句话。"
+    }
   }
 ]
