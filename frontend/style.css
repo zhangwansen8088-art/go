@@ -1686,6 +1686,14 @@ body {
   50% { opacity: 0.25; }
 }
 
+/* A pulse is motion, and motion is not free for everyone: the dot still
+   reads as "recording" from its colour and the timer beside it. */
+@media (prefers-reduced-motion: reduce) {
+  .recording-dot {
+    animation: none;
+  }
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
