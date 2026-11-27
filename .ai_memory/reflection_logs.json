@@ -734,5 +734,24 @@
       "never_do_again": "写测试前先读现有同类测试怎么造数据和调入口，不要凭印象拼内部函数名；用 pytest.skip 掩盖「我不知道怎么写」是自欺，宁可先不写。",
       "best_practice_learned": "「数据写进去了」和「界面上看得见」是两件事，要有一条测试从写入端一路查到读取端（test_the_sent_row_is_visible_to_the_thread_endpoint）。本次三个发送路径（手发/草稿/自动）各自会不会落库，只有统一按「写和读用同一个 key」检查才能一次找全。"
     }
+  },
+  {
+    "schema": 2,
+    "timestamp": "2026-11-27T10:40:00Z",
+    "kind": "gap",
+    "scope": "project",
+    "target": "frontend/app.js sendCompose + loadConversations；backend conversations.py 聚合口径",
+    "generalises": true,
+    "status": "applied",
+    "evidence": "sendCompose 成功后只清空输入框、弹提示，不 reloadThread；而 loadConversations 的刷新判据是 conversations.count（只数 events），我方消息写进 outbound_messages 不改 count —— 于是发完消息必须手动刷新才看得见，10 秒轮询永远不会触发。",
+    "task_description": "修「刚发出去的消息不显示」：发送成功后立即 loadThread；会话列表的 last_at 改为 max(最后收到, 最后发出)，前端轮询同时比对 count 和 last_at 时间戳；只发过消息的会话也进列表。",
+    "detours_and_failures": [
+      "第一版只在前端加 loadThread()，但轮询判据没改，别处（另一个标签页、草稿发送）发的消息依然不会自动出现在当前标签页。",
+      "意识到 last_at 也只来自 events 后，才把后端聚合口径一并改了 —— 前端修一半等于没修。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "「界面上看不见」先分清是渲染没触发还是数据没查回来。这次两个原因同时存在：发送后没有重新渲染，以及列表聚合只看一方数据。只修其中一个都会留下另一种表现完全相同的 bug。",
+      "best_practice_learned": "轮询刷新判据要选能反映所有变化来源的字段。数条数只覆盖「收到」，改成「最新活动时间」才能覆盖双方；判断依据本身选错时，代码再多跑也不会发现变化。"
+    }
   }
 ]

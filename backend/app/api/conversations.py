@@ -57,6 +57,7 @@ def list_conversations(
     ).all()
 
     result: list[dict[str, object]] = []
+    seen_keys: set[str] = set()
     for row in rows:
         last = session.execute(
             select(Event.content)
@@ -75,6 +76,15 @@ def list_conversations(
             last if len(last) <= _PREVIEW_CHARS else last[:_PREVIEW_CHARS] + "…"
         )
         is_group = bool(row.is_group)
+        #: A reply we sent is activity too. The list sorted on arrivals alone,
+        #: so a conversation whose newest thing was our own reply sank to the
+        #: bottom — and the thread view, which refreshes when this timestamp
+        #: moves, never noticed the message we had just sent.
+        outbound_at = _last_outbound_at(session, user_id, str(row.key))
+        last_at = max(
+            [t for t in (row.last_at, outbound_at) if t is not None]
+        )
+        seen_keys.add(str(row.key))
         result.append(
             {
                 "key": row.key,
@@ -86,12 +96,81 @@ def list_conversations(
                 ),
                 "platform": row.platform,
                 "count": int(row.count),
+                "last_at": last_at,
+                "last_preview": preview,
+                "is_group": is_group,
+            }
+        )
+
+    #: A thread we started but that has not been answered yet exists only in
+    #: outbound_messages. Without this it would be missing from the list, which
+    #: loses the conversation the moment the operator sends the first message.
+    for extra in _outbound_only_conversations(session, user_id, seen_keys):
+        result.append(extra)
+
+    result.sort(key=lambda r: r["last_at"], reverse=True)
+    return result[:limit]
+
+
+def _last_outbound_at(
+    session: Session, user_id: int, key: str
+) -> object | None:
+    return session.execute(
+        select(func.max(OutboundMessage.created_at)).where(
+            OutboundMessage.user_id == user_id,
+            OutboundMessage.to_handle == key,
+        )
+    ).scalar_one_or_none()
+
+
+def _outbound_only_conversations(
+    session: Session, user_id: int, seen: set[str]
+) -> list[dict[str, object]]:
+    """Conversations that exist only because we sent something."""
+    rows = session.execute(
+        select(
+            OutboundMessage.to_handle.label("key"),
+            OutboundMessage.platform.label("platform"),
+            func.max(OutboundMessage.created_at).label("last_at"),
+        )
+        .where(OutboundMessage.user_id == user_id)
+        .group_by(OutboundMessage.to_handle, OutboundMessage.platform)
+    ).all()
+
+    out: list[dict[str, object]] = []
+    for row in rows:
+        key = str(row.key)
+        if key in seen:
+            continue
+        last = session.execute(
+            select(OutboundMessage.content)
+            .where(
+                OutboundMessage.user_id == user_id,
+                OutboundMessage.to_handle == key,
+            )
+            .order_by(OutboundMessage.created_at.desc(), OutboundMessage.id.desc())
+            .limit(1)
+        ).scalar_one()
+        preview = (
+            last if len(last) <= _PREVIEW_CHARS else last[:_PREVIEW_CHARS] + "…"
+        )
+        #: A negative id looks like a group chat id; a positive one is a
+        #: person's platform id. This is the same convention the ingest path
+        #: uses, so the thread reads it back correctly.
+        is_group = key.startswith("-")
+        out.append(
+            {
+                "key": key,
+                "sender_name": None,
+                "display": key,
+                "platform": row.platform,
+                "count": 0,
                 "last_at": row.last_at,
                 "last_preview": preview,
                 "is_group": is_group,
             }
         )
-    return result
+    return out
 
 
 @router.get("/conversations/{key}/outbound")

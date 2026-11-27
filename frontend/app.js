@@ -3943,12 +3943,22 @@
 
     // A new message in the open thread must show up without a manual click,
     // but re-rendering the thread on every tick would wipe the reply
-    // candidates the user is looking at — so only reload when the count moved.
+    // candidates the user is looking at — so only reload when something moved.
+    //
+    // The signals are the *latest* activity, not the message count: a count
+    // covers what the other side sent, but our own replies go to
+    // outbound_messages and leave ``count`` untouched, so counting alone
+    // would never notice a message we sent from another tab or by a draft.
     if (state.chat.key) {
       const mine = rows.find((row) => row.key === state.chat.key);
-      if (mine && Number(mine.count) !== state.chat.count) {
-        state.chat.count = Number(mine.count);
-        loadThread();
+      if (mine) {
+        const count = Number(mine.count);
+        const stamp = String(mine.last_at || "");
+        if (count !== state.chat.count || stamp !== state.chat.stamp) {
+          state.chat.count = count;
+          state.chat.stamp = stamp;
+          loadThread();
+        }
       }
     }
   }
@@ -3985,7 +3995,8 @@
           esc(row.key) + '" data-display="' + esc(row.display) +
           '" data-group="' + (row.is_group ? "1" : "0") +
           '" data-platform="' + esc(row.platform) +
-          '" data-count="' + row.count + '">' +
+          '" data-count="' + row.count +
+          '" data-stamp="' + esc(row.last_at || "") + '">' +
           avatarHtml(row.display, row.platform) +
           '<span class="conv-body">' +
           '<span class="conv-top"><strong>' + esc(row.display) +
@@ -4009,6 +4020,9 @@
           isGroup: el.dataset.group === "1",
           platform: el.dataset.platform,
           count: Number(el.dataset.count) || 0,
+          //: The newest activity in this thread, so the poll can tell a fresh
+          //: message (ours included) from an unchanged thread.
+          stamp: el.dataset.stamp || "",
         };
         render();
       });
@@ -4412,6 +4426,12 @@
         "success",
         4000
       );
+      // Show it now. The thread reads our side from outbound_messages, so the
+      // row the send just wrote is there — but the 10s poll compares the
+      // *received* count, which our own message does not change, so waiting
+      // for the poll would never repaint this thread. Reload straight away.
+      loadThread();
+      loadConversations();
     } catch (err) {
       showBanner("发送失败：" + err.message, "error");
     } finally {
