@@ -66,6 +66,13 @@ class OutboundMessage(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     #: sent | failed
     status: Mapped[str] = mapped_column(Text, nullable=False)
+    #: The picture, when this message carried one. A copy taken at send time,
+    #: not a pointer into the library: a library entry can be removed later,
+    #: and a message already delivered should keep showing what was sent.
+    #: Null is the normal case — most messages are text.
+    media_bucket: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_type: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Provider's error text when ``status`` is failed; never the message body.
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

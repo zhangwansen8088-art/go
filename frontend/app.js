@@ -717,9 +717,14 @@
   // ``has_media`` rather than off whether any text came out.
   function mediaHtml(event, opts) {
     if (!event.has_media) return "";
+    // Our own messages have their own media route: the bytes belong to an
+    // outbound row, not to an event, and the event route would 404 on it.
     const src =
-      "/api/events/" + event.id + "/media?user_id=" +
-      encodeURIComponent(state.userId);
+      event.direction === "out"
+        ? "/api/conversations/outbound/" + event.id + "/media?user_id=" +
+          encodeURIComponent(state.userId)
+        : "/api/events/" + event.id + "/media?user_id=" +
+          encodeURIComponent(state.userId);
     const type = event.media_type || "";
     if (type.indexOf("video/") === 0) {
       return '<video class="event-media" controls preload="metadata" src="' +
@@ -4229,6 +4234,10 @@
     //: actual picture, so it is dropped when there is media to show.
     let content = ev.content || "";
     if (media) content = content.replace(/^\[(图片|语音|视频)\]\s*/, "");
+    //: A picture we sent with no caption was recorded as the placeholder
+    //: 「（图片）」 so the row would not read as empty. Beside the picture
+    //: itself that label says nothing, so it is dropped here.
+    if (media && content === "（图片）") content = "";
 
     const head = showName
       ? '<div class="msg-name">' + esc(name) + "</div>"

@@ -11,7 +11,7 @@ Soft-deleted events are excluded everywhere, matching the event list.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -219,6 +219,48 @@ def list_outbound(
             "direction": "out",
             "event_id": row.event_id,
             "contact_id": row.contact_id,
+            #: The picture, when this message carried one. The thread renders
+            #: it from the same media route the received side uses.
+            "has_media": bool(row.media_key),
+            "media_type": row.media_type,
         }
         for row in reversed(list(rows))
     ]
+
+
+@router.get("/conversations/outbound/{outbound_id}/media")
+def get_outbound_media(
+    outbound_id: int,
+    request: Request,
+    user_id: int,
+    session: Session = Depends(get_session),
+) -> Response:
+    """The picture attached to a message we sent.
+
+    Same shape as an event's media route, and for the same reason: the content
+    type goes out as recorded, because a browser refuses to render an image
+    it is told is a download.
+
+    Ownership is by ``user_id`` on the row itself. A picture we sent belongs
+    to the account that sent it, so another account asking is a 404 — not a
+    403, which would confirm the row exists.
+    """
+    row = session.get(OutboundMessage, outbound_id)
+    if row is None or row.user_id != user_id:
+        raise HTTPException(status_code=404, detail="message not found")
+    if not row.media_key or not row.media_bucket:
+        raise HTTPException(status_code=404, detail="message has no media")
+
+    auth.ensure_self(user_id, request)
+
+    from app import media_store
+
+    blob = media_store.fetch_media(row.media_bucket, row.media_key)
+    if blob is None:
+        raise HTTPException(status_code=404, detail="media is not available")
+
+    return Response(
+        content=blob,
+        media_type=row.media_type or "application/octet-stream",
+        headers={"Cache-Control": "private, max-age=300"},
+    )

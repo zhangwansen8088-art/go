@@ -772,5 +772,24 @@
       "never_do_again": "在同一个函数里「先保存后覆盖」DOM 状态时，保存动作必须真的排在覆盖之前；写完要顺着执行顺序读一遍，而不是只看每个片段各自像对的。",
       "best_practice_learned": "「我加了代码但没效果」先排除三种同表象的可能：文件没生效（缓存）、代码没跑到、跑了但结果为空。本次是第三种，用 DOM 实测数值（before/after）才定位。"
     }
+  },
+  {
+    "schema": 2,
+    "timestamp": "2026-11-27T11:45:00Z",
+    "kind": "defect",
+    "scope": "project",
+    "target": "backend/app/api/gateways.py _image_content_type",
+    "generalises": true,
+    "status": "applied",
+    "evidence": "给 _record_send 加图片参数后，无条件调用 _image_content_type(image)；纯文本消息 image is None → AttributeError: 'NoneType' object has no attribute 'startswith'。5 个既有测试（test_manual_send_record 4 个 + test_image_library 1 个）当场变红。",
+    "task_description": "让控制台发出去的图片能被对话页显示：迁移 0022 给 outbound_messages 加 media_bucket/key/type，发送时把图片字节复制进对象存储并记引用，新增 /api/conversations/outbound/{id}/media 读取路由，前端按方向选路由并去掉「（图片）」占位文本。",
+    "detours_and_failures": [
+      "只跑新测试文件时全绿，跑全套才发现纯文本路径被新参数打断 —— 新功能测试没覆盖「不带图片」的组合。",
+      "写迁移后第一版没跑 test_migrations 的升→降往返验证，若不通过线上升级会卡住。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "给既有函数加可选参数时，要显式覆盖「参数未传」的路径，并且必须在全套里验证；只跑新功能的测试文件看不出老路径被撞坏。",
+      "best_practice_learned": "发送类功能先确认「失败/缺省」时的行为：图片存储失败不该让消息发不出去，没有图片时也不该让文字消息发不出去。两个方向都要有测试。"
+    }
   }
 ]

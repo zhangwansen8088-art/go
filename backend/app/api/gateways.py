@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
@@ -460,8 +461,35 @@ def send_message(
             session, body, platform, to, text, status="failed", error=str(exc)
         )
         raise HTTPException(status_code=502, detail=str(exc)) from None
-    _record_send(session, body, platform, to, text, status="sent")
+    _record_send(
+        session,
+        body,
+        platform,
+        to,
+        text,
+        status="sent",
+        image=image,
+        image_type=_image_content_type(image) if image else "image/png",
+    )
     return {"sent": True, "platform": platform, "result": result}
+
+
+def _image_content_type(image: bytes | None) -> str:
+    """What the library asset declared, read back off the bytes.
+
+    A wrong content type makes the browser refuse to render the picture, and
+    the library stores only a MIME string — so it is sniffed from the file
+    itself rather than trusted from a column that could disagree with it.
+    """
+    if not image:
+        return "image/png"
+    if image.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image[:4] == b"RIFF" and image[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png"
 
 
 def _record_send(
@@ -473,6 +501,8 @@ def _record_send(
     *,
     status: str,
     error: str | None = None,
+    image: bytes | None = None,
+    image_type: str = "image/png",
 ) -> None:
     """Write the outbound row the conversation thread reads back.
 
@@ -481,7 +511,14 @@ def _record_send(
     account is ``body.user_id`` when the caller named one (the console does),
     else the account the gateway is configured for — the same resolution the
     send itself used.
+
+    When the message carried a picture its bytes are copied into storage and
+    referenced here. The copy is deliberate: the library entry can be removed
+    afterwards, and a delivered message should keep showing what it sent.
+    A storage failure leaves the reference empty rather than failing the send —
+    the message itself already went out.
     """
+    from app import media_store
     from app.models.outbound_message import OutboundMessage
 
     user_id = body.user_id if body.user_id is not None else _settings().telegram_user_id
@@ -494,6 +531,19 @@ def _record_send(
             to,
         )
         return
+
+    ref = None
+    if image:
+        ref = media_store.put_media(
+            int(user_id), f"sent-{uuid.uuid4().hex}", image, image_type
+        )
+        if ref is None:
+            logger.warning(
+                "gateway %s: picture to %s could not be stored; the message was sent",
+                platform,
+                to,
+            )
+
     row = OutboundMessage(
         user_id=int(user_id),
         platform=platform,
@@ -501,6 +551,9 @@ def _record_send(
         content=text or "（图片）",
         status=status,
         error=error[:500] if error else None,
+        media_bucket=ref.bucket if ref else None,
+        media_key=ref.key if ref else None,
+        media_type=ref.content_type if ref else None,
     )
     session.add(row)
     session.commit()
