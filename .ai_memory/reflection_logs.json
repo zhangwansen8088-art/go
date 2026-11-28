@@ -962,5 +962,24 @@
       "never_do_again": "上传附件的文件名必须与 MIME 一致；写死一个名字（\"image\"）在混合媒体下必然出错，而且错误码完全指不到这里。",
       "best_practice_learned": "同一条链路报错时，先用最简单可用的请求（发文字）隔离出哪一层坏了，再逐层深入。文字成功立刻排除了号码、窗口、鉴权三层。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "defect",
+    "scope": "project",
+    "target": "app/gateways/meta.py _upload_messenger_audio",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-28T10:05:00Z",
+    "evidence": "Messenger 语音上传返回 400 `(#-1) 意外的内部错误` subcode 2018012。同一进程内对比三种参数：message 只含 type=audio → 400；加上 payload.is_reusable=true → 200 返回 attachment_id。差异只有这一个字段。",
+    "task_description": "修 Messenger 语音发送：上传附件必须带 payload.is_reusable=true；顺带确认主页 token 属于应用 yyyy（不是 KKKN）、App Secret 用 appsecret_proof 验证匹配、webhook 已通（received=1 imported=1）。",
+    "detours_and_failures": [
+      "先怀疑是页面权限（492 impersonate 错误），那确实是另一个独立问题，换 token 后解决。",
+      "Meta 的 2018012 错误文案完全没提缺哪个字段，靠同一请求的三种变体对比才定位。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "遇到外部 API 返回「内部错误」这类无信息错误时，不要猜；用最小可变因素做 A/B（同一文件、同一 token，只改一个字段），差异点就是原因。",
+      "best_practice_learned": "一个 Meta 应用可以同时挂 WhatsApp 和 Messenger，但两者的 token、webhook、密钥是分开的。「产品已添加」不等于「已配置」。"
+    }
   }
 ]

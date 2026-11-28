@@ -232,3 +232,36 @@ def test_an_unreachable_transcoder_still_sends_something(http, monkeypatch):
 
     assert response.status_code == 200
     assert sent and sent[0][0] == "upload"
+
+
+def test_the_messenger_upload_asks_for_a_reusable_attachment(monkeypatch):
+    """Without payload.is_reusable Meta answers 400 "(#-1) internal error"
+    (subcode 2018012), which says nothing about the missing flag. Pinning the
+    flag here means a future tidy-up of the payload cannot silently reintroduce
+    that opaque failure."""
+    import json as _json
+
+    import httpx
+
+    from app.gateways import meta
+
+    seen = {}
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"attachment_id": "aid"}
+
+    def fake_post(url, params=None, data=None, files=None, **kw):
+        seen["data"] = data
+        seen["files"] = files
+        return _Resp()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    meta._upload_messenger_audio(b"ID3" + b"\x00" * 32, "audio/mpeg", "tok")
+
+    payload = _json.loads(seen["data"]["message"])
+    assert payload["attachment"]["payload"]["is_reusable"] is True
+    assert seen["files"]["filedata"][0].endswith(".mp3")

@@ -412,14 +412,25 @@ def _upload_messenger_audio(audio: bytes, mime: str, token: str) -> dict | None:
     uploaded through the ``message_attachments`` endpoint and the returned
     ``attachment_id`` is what the message references. Returns ``None`` on
     failure so the caller can report it.
+
+    ``payload.is_reusable`` is required here. Without it Meta answers 400 with
+    an opaque "(#-1) internal error" (subcode 2018012) that says nothing about
+    the missing flag; with it, the upload returns an id immediately.
     """
+    extension = {"audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/mp4": "m4a"}.get(
+        mime, "mp3"
+    )
     try:
         response = httpx.post(
             f"{GRAPH_BASE}/me/message_attachments",
             params={"access_token": token},
-            data={"message": json.dumps({"attachment": {"type": "audio"}})},
-            files={"filedata": ("voice.mp3", audio, mime)},
             timeout=60.0,
+            data={
+                "message": json.dumps(
+                    {"attachment": {"type": "audio", "payload": {"is_reusable": True}}}
+                )
+            },
+            files={"filedata": (f"voice.{extension}", audio, mime)},
         )
     except httpx.HTTPError as exc:
         logger.warning("messenger audio upload failed: %s", exc)
