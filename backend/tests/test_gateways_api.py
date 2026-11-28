@@ -458,7 +458,7 @@ def test_send_returns_502_when_the_platform_refuses(client, monkeypatch):
 
     from app.gateways import meta
 
-    def boom(to, text):
+    def boom(to, text, account=None):
         raise RuntimeError("graph api me/messages returned 400")
 
     monkeypatch.setattr(meta, "send_whatsapp", boom)

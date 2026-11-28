@@ -176,7 +176,7 @@ def test_a_send_through_another_gateway_is_recorded_with_its_platform(
     monkeypatch.setattr(settings, "whatsapp_app_secret", "a", raising=False)
     monkeypatch.setattr(settings, "whatsapp_user_id", user_id, raising=False)
     monkeypatch.setattr(
-        meta, "send_whatsapp", lambda to, text: {"ok": True}
+        meta, "send_whatsapp", lambda to, text, account=None: {"ok": True}
     )
 
     response = client.post(

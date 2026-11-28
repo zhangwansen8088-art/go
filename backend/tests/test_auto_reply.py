@@ -142,7 +142,7 @@ def _capture_sends(monkeypatch) -> list[tuple[str, str]]:
     monkeypatch.setattr(
         auto_reply,
         "_send",
-        lambda platform, to, text, image=None: sent.append((to, text)),
+        lambda platform, to, text, image=None, account=None: sent.append((to, text)),
     )
     return sent
 
@@ -356,7 +356,7 @@ def test_a_failed_send_is_recorded_and_not_retried(base_settings, daytime, monke
 
     calls = []
 
-    def boom(platform, to, text, image=None):
+    def boom(platform, to, text, image=None, account=None):
         calls.append(1)
         raise RuntimeError("telegram sendMessage returned 400")
 

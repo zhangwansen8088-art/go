@@ -441,23 +441,30 @@ def send_message(
             raise HTTPException(status_code=404, detail="image file is not available")
 
     try:
+        # Which number and token to send through is the account's decision, not
+        # the deployment's: a channel configured in the console must send
+        # through the number it names, or receiving and sending disagree.
+        # The caller's user_id wins — the console names the account whose
+        # channel it just configured.
+        owner = body.user_id if body.user_id is not None else guard_conf.get("user_id")
+        acct = meta.account_for(session, owner, platform)
         if image is not None:
             if platform == "telegram":
                 from app.gateways import telegram
 
                 result = telegram.send_photo(to, image, text)
             elif platform == "whatsapp":
-                result = meta.send_whatsapp_photo(to, image, text)
+                result = meta.send_whatsapp_photo(to, image, text, account=acct)
             else:
-                result = meta.send_messenger_photo(to, image, text)
+                result = meta.send_messenger_photo(to, image, text, account=acct)
         elif platform == "whatsapp":
-            result = meta.send_whatsapp(to, text)
+            result = meta.send_whatsapp(to, text, account=acct)
         elif platform == "telegram":
             from app.gateways import telegram
 
             result = telegram.send_text(to, text)
         else:
-            result = meta.send_messenger(to, text)
+            result = meta.send_messenger(to, text, account=acct)
     except RuntimeError as exc:
         # The attempt is recorded even though nothing went out: the thread
         # reads this table for our half of the conversation, and a send that
@@ -527,14 +534,19 @@ async def send_voice(
     media_type = _voice_mime(send_bytes, fmt)
 
     try:
+        acct = meta.account_for(session, owner, platform)
         if platform == "telegram":
             from app.gateways import telegram
 
             result = telegram.send_voice(to.strip(), send_bytes)
         elif platform == "whatsapp":
-            result = meta.send_whatsapp_voice(to.strip(), send_bytes, media_type)
+            result = meta.send_whatsapp_voice(
+                to.strip(), send_bytes, media_type, account=acct
+            )
         else:
-            result = meta.send_messenger_voice(to.strip(), send_bytes, media_type)
+            result = meta.send_messenger_voice(
+                to.strip(), send_bytes, media_type, account=acct
+            )
     except RuntimeError as exc:
         # The placeholder is passed here too: a failed voice note that records
         # itself as "（图片）" tells the reader the wrong thing about what they

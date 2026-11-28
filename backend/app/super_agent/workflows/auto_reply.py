@@ -81,7 +81,11 @@ def _zone() -> ZoneInfo:
 
 
 def _send(
-    platform: str, to_handle: str, text: str, image: bytes | None = None
+    platform: str,
+    to_handle: str,
+    text: str,
+    image: bytes | None = None,
+    account=None,
 ) -> dict:
     """Send through the platform's gateway; raises on failure.
 
@@ -89,6 +93,10 @@ def _send(
     When ``image`` is given the text becomes its caption; Messenger has no
     image-with-caption form that this deployment relies on, so it is sent as
     the caption only when the image path is used there too.
+
+    ``account`` is the resolved Meta credentials for this user. Omitting it
+    falls back to ``.env``, which is the pre-existing behaviour and what an
+    unconfigured deployment still needs.
     """
     if platform == "telegram":
         from app.gateways import telegram
@@ -100,14 +108,14 @@ def _send(
         from app.gateways import meta
 
         if image is not None:
-            return meta.send_whatsapp_photo(to_handle, image, text)
-        return meta.send_whatsapp(to_handle, text)
+            return meta.send_whatsapp_photo(to_handle, image, text, account=account)
+        return meta.send_whatsapp(to_handle, text, account=account)
     if platform == "facebook":
         from app.gateways import meta
 
         if image is not None:
-            return meta.send_messenger_photo(to_handle, image, text)
-        return meta.send_messenger(to_handle, text)
+            return meta.send_messenger_photo(to_handle, image, text, account=account)
+        return meta.send_messenger(to_handle, text, account=account)
     raise RuntimeError(f"no sender for platform {platform!r}")
 
 
@@ -277,7 +285,10 @@ def run(session: Session, task: Task) -> AutoReplyResult:
         status="sent",
     )
     try:
-        _send(platform, event.sender, text, image)
+        from app.gateways import meta as meta_gateway
+
+        acct = meta_gateway.account_for(session, user_id, platform)
+        _send(platform, event.sender, text, image, account=acct)
     except Exception as exc:  # provider errors are data, not task failures
         row.status = "failed"
         # Provider text only: the message body is already in ``content``.

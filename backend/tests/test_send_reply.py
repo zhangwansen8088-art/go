@@ -77,7 +77,7 @@ def test_sending_records_an_outbound_row(client, monkeypatch):
     monkeypatch.setattr(
         replies.auto_reply_workflow,
         "_send",
-        lambda platform, to, text: sent.append((platform, to, text)),
+        lambda platform, to, text, account=None: sent.append((platform, to, text)),
     )
 
     user_id, event_id, candidate_id = _seed()
@@ -104,7 +104,7 @@ def test_an_edited_text_is_what_goes_out(client, monkeypatch):
     monkeypatch.setattr(
         replies.auto_reply_workflow,
         "_send",
-        lambda platform, to, text: sent.append(text),
+        lambda platform, to, text, account=None: sent.append(text),
     )
 
     user_id, event_id, candidate_id = _seed()
@@ -127,7 +127,7 @@ def test_a_failed_send_is_recorded_and_answers_502(client, monkeypatch):
     from app.db import SessionLocal
     from app.models.outbound_message import OutboundMessage
 
-    def boom(platform, to, text):
+    def boom(platform, to, text, account=None):
         raise RuntimeError("telegram sendMessage returned 400")
 
     monkeypatch.setattr(replies.auto_reply_workflow, "_send", boom)
@@ -149,7 +149,7 @@ def test_sending_another_users_candidate_is_404(client, monkeypatch):
     from app.api import replies
 
     monkeypatch.setattr(
-        replies.auto_reply_workflow, "_send", lambda platform, to, text: {}
+        replies.auto_reply_workflow, "_send", lambda platform, to, text, account=None: {}
     )
     user_id, event_id, candidate_id = _seed()
 
@@ -164,7 +164,7 @@ def test_a_candidate_from_another_event_is_404(client, monkeypatch):
     from app.api import replies
 
     monkeypatch.setattr(
-        replies.auto_reply_workflow, "_send", lambda platform, to, text: {}
+        replies.auto_reply_workflow, "_send", lambda platform, to, text, account=None: {}
     )
     user_id, event_id, candidate_id = _seed()
     _other_user, other_event, _ = _seed()

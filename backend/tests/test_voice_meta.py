@@ -66,7 +66,7 @@ def _wire_whatsapp(monkeypatch, user_id: int):
 
     sent = []
     monkeypatch.setattr(
-        meta, "_upload_whatsapp_media", lambda data, mime, token: sent.append(("upload", data, mime)) or "mid"
+        meta, "_upload_whatsapp_media", lambda data, mime, token, pid=None: sent.append(("upload", data, mime)) or "mid"
     )
     monkeypatch.setattr(
         meta, "_post_graph", lambda path, payload, token: sent.append(("send", payload)) or {"ok": True}

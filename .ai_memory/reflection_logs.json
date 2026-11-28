@@ -924,5 +924,24 @@
       "never_do_again": "写 HTTP 路由时永远用解析后的 path 比较，不要直接比 self.path；测试要覆盖「带查询参数」的真实调用形态，而不是只测最干净的路径。",
       "best_practice_learned": "外部 API 报错要先分清「我们的 bug」和「对方的限制」：同一条链路里一个 404 是自己的路由问题（能修），一个 API access blocked 是对方账号/应用状态（修不了，要交给用户）。分开报告，别混成一句话。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "defect",
+    "scope": "project",
+    "target": "app/gateways/meta.py 全部发送函数 + 三条发送路径",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-28T07:35:00Z",
+    "evidence": "控制台把 WhatsApp 号码改成 1251808774692599 后，收消息正常（webhook 走 channels.effective 读数据库），但发语音报 `graph api 1480954761765381/messages returned 400 (#131030)` —— 1480954761765381 是 .env 里的旧测试号。meta.py 所有 send_* 都直接读 settings，看起来像白名单问题，实际是发送侧没读账号配置。",
+    "task_description": "让发送也读账号渠道配置：meta.py 加 MetaAccount + account_for()，五个 send_* 接受 account 参数；手发/草稿/自动回复三条路径都解析并传入；顺带修控制台「验证/启用」不保存表单内容的问题。",
+    "detours_and_failures": [
+      "account_for 里 Messenger 读了 access_token，实际字段名是 page_access_token —— 静默回落到 .env，正是这个改动要修的那类 bug。",
+      "测试缺 CREDENTIAL_KEY 导致加密存储失败；另有一处 monkeypatch 了不存在的 setting 名。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "给系统加「每账号独立配置」时，必须同时改接收侧和发送侧。只改一半的表现极具误导性：收消息用新号、发消息用旧号，而错误码（131030 白名单）指向完全无关的方向。",
+      "best_practice_learned": "外部 API 报错的字面意思可能是错的线索。看到「不在白名单」，先确认请求打的是哪个号码，而不是直接去加白名单。"
+    }
   }
 ]

@@ -461,15 +461,28 @@
     const save = $('[data-ch-save="' + platform + '"]');
     const verify = $('[data-ch-verify="' + platform + '"]');
     if (save) save.addEventListener("click", function () { saveChannel(platform); });
-    if (verify) verify.addEventListener("click", function () { verifyChannel(platform); });
+    // Verify and enable save what is on screen first. An operator who typed a
+    // token and pressed "验证" meant to test what they typed, not whatever was
+    // stored before — and the form gives no sign that those two buttons
+    // discard the box contents.
+    if (verify) {
+      verify.addEventListener("click", async function () {
+        if (await saveChannel(platform, { quiet: true })) verifyChannel(platform);
+      });
+    }
     const enable = $('[data-ch-enable="' + platform + '"]');
-    if (enable) enable.addEventListener("click", function () { setChannelEnabled(platform, true); });
+    if (enable) {
+      enable.addEventListener("click", async function () {
+        if (await saveChannel(platform, { quiet: true })) setChannelEnabled(platform, true);
+      });
+    }
     const disable = $('[data-ch-disable="' + platform + '"]');
     if (disable) disable.addEventListener("click", function () { setChannelEnabled(platform, false); });
   }
 
-  async function saveChannel(platform) {
-    if (!requireUserId()) return;
+  async function saveChannel(platform, opts) {
+    if (!requireUserId()) return false;
+    const quiet = opts && opts.quiet;
     const body = { user_id: Number(state.userId), platform: platform };
     (CHANNEL_FIELDS[platform] || []).forEach(function (f) {
       const input = $("#ch-" + platform + "-" + f.name);
@@ -489,10 +502,14 @@
 
     try {
       await api(path, { method: method, json: body });
-      setMsg("ch-" + platform + "-msg", "已保存。建议点「验证」确认能连上。", "success");
-      loadChannels();
+      if (!quiet) {
+        setMsg("ch-" + platform + "-msg", "已保存。建议点「验证」确认能连上。", "success");
+        loadChannels();
+      }
+      return true;
     } catch (err) {
       setMsg("ch-" + platform + "-msg", "保存失败：" + err.message, "error");
+      return false;
     }
   }
 

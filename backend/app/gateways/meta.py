@@ -33,6 +33,65 @@ def _settings():
 
     return settings
 
+
+@dataclass(frozen=True)
+class MetaAccount:
+    """The credentials one send should use.
+
+    Sending used to read ``settings`` directly, which meant a per-account
+    channel configured in the console only affected *receiving*: a reply went
+    out through whatever number ``.env`` named, even after the operator had
+    pointed the account at a different one. This carries the resolved pair so
+    both halves agree.
+
+    ``phone_number_id`` is WhatsApp-only; Messenger sends through the page
+    token and ignores it.
+    """
+
+    access_token: str = ""
+    phone_number_id: str = ""
+    page_token: str = ""
+
+
+def account_from_settings() -> MetaAccount:
+    settings = _settings()
+    return MetaAccount(
+        access_token=settings.whatsapp_access_token or "",
+        phone_number_id=settings.whatsapp_phone_number_id or "",
+        page_token=settings.facebook_page_access_token or "",
+    )
+
+
+def account_for(session, user_id: int | None, platform: str) -> MetaAccount:
+    """The credentials ``user_id`` should send ``platform`` with.
+
+    Falls back to ``.env`` when the account has no database row, which is what
+    keeps an unconfigured deployment working exactly as before.
+    """
+    from app import channels
+
+    if session is None or user_id is None:
+        return account_from_settings()
+    fields = channels.effective(session, user_id, platform).fields
+    base = account_from_settings()
+    if not fields:
+        return base
+    if platform == "whatsapp":
+        return MetaAccount(
+            access_token=fields.get("access_token") or base.access_token,
+            phone_number_id=fields.get("phone_number_id") or base.phone_number_id,
+            page_token=base.page_token,
+        )
+    return MetaAccount(
+        access_token=base.access_token,
+        phone_number_id=base.phone_number_id,
+        #: Messenger stores the page token under its own field name; reading
+        #: "access_token" here would silently fall back to the .env page token
+        #: every time, which is the bug this whole change exists to fix.
+        page_token=fields.get("page_access_token") or base.page_token,
+    )
+
+
 #: Graph API version pinned so a Meta-side default change cannot move us.
 GRAPH_VERSION = "v21.0"
 GRAPH_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
@@ -233,16 +292,18 @@ def _post_graph(path: str, payload: dict, access_token: str) -> dict:
     return response.json()
 
 
-def send_whatsapp(to: str, text: str) -> dict:
+def send_whatsapp(
+    to: str, text: str, account: "MetaAccount | None" = None
+) -> dict:
     """Send a text message through WhatsApp Cloud API.
 
     Outside the 24-hour customer-service window WhatsApp rejects free-form
     text with error 131047; the caller sees the RuntimeError and can ask the
     user to reply first or use an approved template.
     """
-    settings = _settings()
+    acct = account or account_from_settings()
     return _post_graph(
-        f"{settings.whatsapp_phone_number_id}/messages",
+        f"{acct.phone_number_id}/messages",
         {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
@@ -250,11 +311,13 @@ def send_whatsapp(to: str, text: str) -> dict:
             "type": "text",
             "text": {"preview_url": False, "body": text},
         },
-        settings.whatsapp_access_token or "",
+        acct.access_token,
     )
 
 
-def _upload_whatsapp_media(image: bytes, mime: str, token: str) -> str | None:
+def _upload_whatsapp_media(
+    image: bytes, mime: str, token: str, phone_number_id: str | None = None
+) -> str | None:
     """Upload bytes to WhatsApp and return the media id.
 
     The Cloud API has no "attach bytes to a message" call: an image must be
@@ -262,9 +325,10 @@ def _upload_whatsapp_media(image: bytes, mime: str, token: str) -> str | None:
     caller can fall back to text rather than losing the whole reply.
     """
     settings = _settings()
+    pid = phone_number_id or settings.whatsapp_phone_number_id
     try:
         response = httpx.post(
-            f"{GRAPH_BASE}/{settings.whatsapp_phone_number_id}/media",
+            f"{GRAPH_BASE}/{pid}/media",
             headers={"Authorization": f"Bearer {token}"},
             data={"messaging_product": "whatsapp", "type": mime},
             files={"file": ("image", image, mime)},
@@ -284,7 +348,9 @@ def _upload_whatsapp_media(image: bytes, mime: str, token: str) -> str | None:
     return str(media_id) if media_id else None
 
 
-def send_whatsapp_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dict:
+def send_whatsapp_voice(
+    to: str, audio: bytes, mime: str = "audio/mpeg", account: "MetaAccount | None" = None
+) -> dict:
     """Send one voice note through WhatsApp.
 
     WhatsApp has no "voice message" type in the Cloud API: audio goes as an
@@ -293,9 +359,10 @@ def send_whatsapp_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dict
     which is why the caller converts to MP3 first. Uploading WebM would be
     accepted by the upload endpoint and then fail here.
     """
-    settings = _settings()
-    token = settings.whatsapp_access_token or ""
-    media_id = _upload_whatsapp_media(audio, mime, token)
+    acct = account or account_from_settings()
+    media_id = _upload_whatsapp_media(
+        audio, mime, acct.access_token, acct.phone_number_id
+    )
     if media_id is None:
         raise RuntimeError("whatsapp media upload did not return an id")
 
@@ -307,7 +374,7 @@ def send_whatsapp_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dict
         "audio": {"id": media_id},
     }
     return _post_graph(
-        f"{settings.whatsapp_phone_number_id}/messages", payload, token
+        f"{acct.phone_number_id}/messages", payload, acct.access_token
     )
 
 
@@ -340,10 +407,12 @@ def _upload_messenger_audio(audio: bytes, mime: str, token: str) -> dict | None:
     return response.json()
 
 
-def send_messenger_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dict:
+def send_messenger_voice(
+    to: str, audio: bytes, mime: str = "audio/mpeg", account: "MetaAccount | None" = None
+) -> dict:
     """Send one voice note through Messenger."""
-    settings = _settings()
-    token = settings.facebook_page_access_token or ""
+    acct = account or account_from_settings()
+    token = acct.page_token
     uploaded = _upload_messenger_audio(audio, mime, token)
     if uploaded is None or not uploaded.get("attachment_id"):
         raise RuntimeError("messenger audio upload did not return an id")
@@ -360,15 +429,18 @@ def send_messenger_voice(to: str, audio: bytes, mime: str = "audio/mpeg") -> dic
     return _post_graph("me/messages", payload, token)
 
 
-def send_whatsapp_photo(to: str, image: bytes, caption: str = "") -> dict:
+def send_whatsapp_photo(
+    to: str, image: bytes, caption: str = "", account: "MetaAccount | None" = None
+) -> dict:
     """Send one image through WhatsApp, with an optional caption.
 
     Outside the 24-hour window this fails with 131047 exactly like text does;
     the caller sees a RuntimeError and can tell the user why.
     """
-    settings = _settings()
-    token = settings.whatsapp_access_token or ""
-    media_id = _upload_whatsapp_media(image, "image/jpeg", token)
+    acct = account or account_from_settings()
+    media_id = _upload_whatsapp_media(
+        image, "image/jpeg", acct.access_token, acct.phone_number_id
+    )
     if media_id is None:
         raise RuntimeError("whatsapp media upload did not return an id")
 
@@ -382,18 +454,20 @@ def send_whatsapp_photo(to: str, image: bytes, caption: str = "") -> dict:
     if caption:
         payload["image"]["caption"] = caption[:1024]
     return _post_graph(
-        f"{settings.whatsapp_phone_number_id}/messages", payload, token
+        f"{acct.phone_number_id}/messages", payload, acct.access_token
     )
 
 
-def send_messenger_photo(to: str, image: bytes, caption: str = "") -> dict:
+def send_messenger_photo(
+    to: str, image: bytes, caption: str = "", account: "MetaAccount | None" = None
+) -> dict:
     """Send one image through Messenger.
 
     Unlike WhatsApp there is no media-id exchange: the attachment is uploaded
     as multipart alongside the recipient.
     """
-    settings = _settings()
-    token = settings.facebook_page_access_token or ""
+    acct = account or account_from_settings()
+    token = acct.page_token
     data = {"recipient": json.dumps({"id": to})}
     if caption:
         data["message"] = json.dumps({"text": caption[:2000]})
@@ -417,11 +491,14 @@ def send_messenger_photo(to: str, image: bytes, caption: str = "") -> dict:
     return response.json()
 
 
-def send_messenger(to: str, text: str) -> dict:
+def send_messenger(
+    to: str, text: str, account: "MetaAccount | None" = None
+) -> dict:
+    acct = account or account_from_settings()
     return _post_graph(
         "me/messages",
         {"recipient": {"id": to}, "message": {"text": text}},
-        _settings().facebook_page_access_token or "",
+        acct.page_token,
     )
 
 

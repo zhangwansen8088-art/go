@@ -174,7 +174,10 @@ def send_reply(
         status="sent",
     )
     try:
-        auto_reply_workflow._send(platform, event.sender, text)
+        from app.gateways import meta as meta_gateway
+
+        acct = meta_gateway.account_for(session, event.user_id, platform)
+        auto_reply_workflow._send(platform, event.sender, text, account=acct)
     except Exception as exc:
         row.status = "failed"
         row.error = str(exc)[:500]
