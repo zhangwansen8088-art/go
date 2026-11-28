@@ -323,15 +323,30 @@ def _upload_whatsapp_media(
     The Cloud API has no "attach bytes to a message" call: an image must be
     uploaded first and referenced by id. Returns ``None`` on failure so the
     caller can fall back to text rather than losing the whole reply.
+
+    The filename carries the extension that matches ``mime``. It used to be the
+    literal "image" for every upload, so an audio attachment arrived labelled
+    ``image`` with a MIME of ``audio/mpeg`` — Meta answered 131000
+    ("Something went wrong") on the send, with nothing pointing at the name.
     """
     settings = _settings()
     pid = phone_number_id or settings.whatsapp_phone_number_id
+    extension = {
+        "audio/mpeg": "mp3",
+        "audio/ogg": "ogg",
+        "audio/aac": "aac",
+        "audio/mp4": "m4a",
+        "audio/amr": "amr",
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+    }.get(mime, "bin")
     try:
         response = httpx.post(
             f"{GRAPH_BASE}/{pid}/media",
             headers={"Authorization": f"Bearer {token}"},
             data={"messaging_product": "whatsapp", "type": mime},
-            files={"file": ("image", image, mime)},
+            files={"file": (f"media.{extension}", image, mime)},
             timeout=60.0,
         )
     except httpx.HTTPError as exc:
@@ -371,8 +386,20 @@ def send_whatsapp_voice(
         "recipient_type": "individual",
         "to": to,
         "type": "audio",
-        "audio": {"id": media_id},
+        #: WhatsApp's documented audio message is a file with a play icon. The
+        #: undocumented ``voice`` flag asks for the voice-note rendering the
+        #: phone uses for its own recordings; it is sent first and dropped if
+        #: Meta refuses it, so the message still arrives as a file rather than
+        #: not arriving at all.
+        "audio": {"id": media_id, "voice": True},
     }
+    try:
+        return _post_graph(
+            f"{acct.phone_number_id}/messages", payload, acct.access_token
+        )
+    except RuntimeError as exc:
+        logger.info("audio with voice=true refused (%s); retrying as a file", exc)
+    payload["audio"] = {"id": media_id}
     return _post_graph(
         f"{acct.phone_number_id}/messages", payload, acct.access_token
     )

@@ -943,5 +943,24 @@
       "never_do_again": "给系统加「每账号独立配置」时，必须同时改接收侧和发送侧。只改一半的表现极具误导性：收消息用新号、发消息用旧号，而错误码（131030 白名单）指向完全无关的方向。",
       "best_practice_learned": "外部 API 报错的字面意思可能是错的线索。看到「不在白名单」，先确认请求打的是哪个号码，而不是直接去加白名单。"
     }
+  },
+  {
+    "schema": 2,
+    "kind": "defect",
+    "scope": "project",
+    "target": "app/gateways/meta.py _upload_whatsapp_media 的文件名",
+    "generalises": true,
+    "status": "applied",
+    "timestamp": "2026-11-28T08:40:00Z",
+    "evidence": "WhatsApp 发语音返回 `(#131000) Something went wrong`，同一时刻发文字成功（说明号码/窗口都正常）。上传函数把文件名写死成 \"image\"：files={\"file\": (\"image\", data, \"audio/mpeg\")} —— 文件名与 MIME 自相矛盾，Meta 按扩展名判类型时拒绝。改成按 MIME 选扩展名后，id=13 变成 status=sent、type=audio/mpeg。",
+    "task_description": "修 WhatsApp 语音发送 131000：上传文件名按 MIME 给扩展名；同时把 WhatsApp 改成优先发 OGG/OPUS 带 voice:true（原生语音条就是该格式），失败自动退回 MP3，并在控制台让「验证/启用」先保存表单。",
+    "detours_and_failures": [
+      "先归因到号码未验证（code_verification_status=NOT_VERIFIED），但发文字成功否定了这个判断——验证状态不影响发送，是误导。",
+      "误以为 .env 旧号码是唯一问题；实际改完后 131030 变成了 131000，说明有两层原因。"
+    ],
+    "self_improvement_takeaways": {
+      "never_do_again": "上传附件的文件名必须与 MIME 一致；写死一个名字（\"image\"）在混合媒体下必然出错，而且错误码完全指不到这里。",
+      "best_practice_learned": "同一条链路报错时，先用最简单可用的请求（发文字）隔离出哪一层坏了，再逐层深入。文字成功立刻排除了号码、窗口、鉴权三层。"
+    }
   }
 ]

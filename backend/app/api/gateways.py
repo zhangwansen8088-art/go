@@ -524,26 +524,50 @@ async def send_voice(
 
     # Each platform plays a different container:
     #   Telegram  → OGG/OPUS, rendered as a voice bubble
-    #   WhatsApp  → accepts MP3/AAC/AMR/OGG-OPUS as an "audio" message
-    #   Messenger → same MP3/AAC family
-    # MP3 is the one both Meta platforms open on any phone, so it is what they
-    # are asked for. Converting is not fatal: the original still sends.
-    fmt = "ogg" if platform == "telegram" else "mp3"
-    converted = _transcode_voice(blob, fmt)
-    send_bytes = converted if converted is not None else blob
-    media_type = _voice_mime(send_bytes, fmt)
+    #   WhatsApp  → OGG/OPUS is what its own voice notes are; MP3 arrives as an
+    #               audio file with a play icon. Ogg is tried first, MP3 kept
+    #               as the fallback that is known to deliver.
+    #   Messenger → MP3/AAC family
+    # Converting is not fatal: the original still sends.
+    if platform == "whatsapp":
+        attempts: list[tuple[bytes, str]] = []
+        for want in ("ogg", "mp3"):
+            converted = _transcode_voice(blob, want)
+            if converted is not None:
+                attempts.append((converted, _voice_mime(converted, want)))
+        if not attempts:
+            attempts.append((blob, "audio/webm"))
+    else:
+        fmt = "ogg" if platform == "telegram" else "mp3"
+        converted = _transcode_voice(blob, fmt)
+        send_bytes = converted if converted is not None else blob
+        attempts = [(send_bytes, _voice_mime(send_bytes, fmt))]
 
     try:
         acct = meta.account_for(session, owner, platform)
         if platform == "telegram":
             from app.gateways import telegram
 
+            send_bytes, media_type = attempts[0]
             result = telegram.send_voice(to.strip(), send_bytes)
         elif platform == "whatsapp":
-            result = meta.send_whatsapp_voice(
-                to.strip(), send_bytes, media_type, account=acct
-            )
+            result = None
+            last: Exception | None = None
+            for payload, mime in attempts:
+                try:
+                    result = meta.send_whatsapp_voice(
+                        to.strip(), payload, mime, account=acct
+                    )
+                    send_bytes, media_type = payload, mime
+                    break
+                except RuntimeError as exc:
+                    # Ogg refused: the MP3 next in the list still delivers.
+                    logger.info("whatsapp voice as %s refused: %s", mime, exc)
+                    last = exc
+            if result is None:
+                raise last or RuntimeError("no audio format could be sent")
         else:
+            send_bytes, media_type = attempts[0]
             result = meta.send_messenger_voice(
                 to.strip(), send_bytes, media_type, account=acct
             )
