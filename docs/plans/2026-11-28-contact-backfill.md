@@ -106,6 +106,24 @@ docker compose exec -T postgres psql -U super_agent -d super_agent -tAc \
 
 脚本跟 `feat/auto-create-contact-on-first-message` 分支走，是独立提交。
 
+**脚本不在镜像里**：`backend/Dockerfile` 只 `COPY backend/app`，不含 `backend/tools`。回填是一次性人工操作，为它改镜像没有意义（每次部署都会把一次性工具永久塞进生产镜像）。改成从宿主机挂载、用一次性容器跑：
+
+```bash
+cd /opt/super-agent
+run_backfill() {
+  sudo docker run --rm --network super-agent_default \
+    -v /opt/super-agent/backend/tools:/srv/tools:ro \
+    --env-file .env \
+    -e PYTHONPATH=/srv/super-agent/backend \
+    -e DATABASE_URL="postgresql+psycopg://super_agent:$(grep -E '^POSTGRES_PASSWORD=' .env | cut -d= -f2-)@postgres:5432/super_agent" \
+    super-agent-backend:prod python /srv/tools/backfill_contacts.py "$@"
+}
+run_backfill              # dry-run
+run_backfill --apply --ids-out /tmp/contact_backfill_ids.json
+```
+
+要点：必须 `--network super-agent_default` 才能解析 `postgres` 主机名；必须显式给 `DATABASE_URL`，因为 `.env` 里那份指向的是 compose 内部地址而镜像里没有默认值；容器是 `--rm` 的，跑完不留痕。
+
 ## 6. 验证（三条硬证据）
 
 ```bash
