@@ -74,14 +74,7 @@ def contact_for_event_or_create(session: Session, event: Event) -> int | None:
     """``contact_for_event``, creating the contact on a stranger's first message.
 
     The caller gets a contact for every private sender, so a reply and any
-    memory learned from the exchange have a person to belong to. The contact is
-    created at ``auto_reply_level`` 0: knowing who wrote does not mean the
-    assistant may answer them.
-
-    Concurrency: two deliveries from the same stranger can interleave. The
-    account row is unique on ``(user_id, platform, handle)``, so the loser's
-    insert fails and the winner's row is read instead — never a duplicate
-    contact, never a shared one.
+    memory learned from the exchange have a person to belong to.
     """
     if event is None:
         return None
@@ -89,6 +82,30 @@ def contact_for_event_or_create(session: Session, event: Event) -> int | None:
     if identity is None:
         return None
     user_id, platform, handle = identity
+    return ensure_contact(session, user_id, platform, handle, event.sender_name)
+
+
+def ensure_contact(
+    session: Session,
+    user_id: int,
+    platform: str,
+    handle: str,
+    sender_name: str | None = None,
+) -> int:
+    """The contact for this platform identity, created if it does not exist.
+
+    The single place contacts are ever created — both ingest and the backfill
+    tool call it, so a name chosen today and one chosen for an old message
+    cannot differ.
+
+    A new contact starts at ``auto_reply_level`` 0: knowing who wrote does not
+    mean the assistant may answer them.
+
+    Concurrency: two deliveries from the same stranger can interleave. The
+    account row is unique on ``(user_id, platform, handle)``, so the loser's
+    insert fails and the winner's row is read instead — never a duplicate
+    contact, never a shared one.
+    """
     existing = _lookup(session, user_id, platform, handle)
     if existing is not None:
         return existing
@@ -100,7 +117,7 @@ def contact_for_event_or_create(session: Session, event: Event) -> int | None:
                 contact = Contact(
                     user_id=user_id,
                     display_name=_name_for(
-                        session, user_id, handle, event.sender_name, taken
+                        session, user_id, handle, sender_name, taken
                     ),
                 )
                 session.add(contact)
@@ -121,7 +138,7 @@ def contact_for_event_or_create(session: Session, event: Event) -> int | None:
             existing = _lookup(session, user_id, platform, handle)
             if existing is not None:
                 return existing
-            taken.append(_name_for(session, user_id, handle, event.sender_name, taken))
+            taken.append(_name_for(session, user_id, handle, sender_name, taken))
     raise RuntimeError(f"could not create a contact for handle {handle!r}")
 
 
