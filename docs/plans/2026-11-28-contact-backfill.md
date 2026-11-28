@@ -1,8 +1,24 @@
 # 联系人回填方案（历史事件 → contacts）
 
-**状态：** 待执行，未在生产动过任何数据
-**前置：** 分支 `feat/auto-create-contact-on-first-message`（`8f4c72a`）先上线，新消息才会自动建档；本方案只补历史。
-**生产形态：** 119.28.202.231 `/opt/super-agent`，Docker Compose，`contacts` 当前为 0。
+**状态：已在生产执行完毕（2026-11-28 12:26 CST）**
+**前置：** 分支 `feat/auto-create-contact-on-first-message` 已上线（提交 `8f4c72a`/`b723b9f`/`ef27b1a`），新消息已能自动建档。
+**生产形态：** 119.28.202.231 `/opt/super-agent`，Docker Compose。
+
+## 0. 执行结果（真实数字，不要重跑）
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| contacts | 0 | 7（id 2..8） |
+| contact_accounts | 0 | 7 |
+| events 已归属 | 0 / 27 | 27 / 27 |
+| 孤儿外键 / 身份重复 | — | 0 / 0 |
+
+- 备份：`/opt/super-agent/backups/super-agent-20261128T042536Z.sql.gz`（17180 字节，gzip + pg_dump 校验通过）
+- 回滚脚本：`/opt/super-agent/contact_backfill_rollback-20261128.sql`
+- 幂等已验证：第二次 dry-run 输出全 0
+- 生产的 `backup.sh` 要用 `COMPOSE_FILE=docker-compose.deploy.yml` 跑，裸 `docker compose` 会因 caddy 缺 `SITE_ADDRESS` 报错
+
+建出来的 7 个联系人：`张楚岚`(telegram)、`李四`(telegram)、`king`、`king（855968881667）`、`sen`、`test user name`(whatsapp)、facebook 一个无名字的（显示名即 handle）。两个 `king` 按 handle 分开建档，正是设计要的效果。
 
 ---
 
@@ -189,3 +205,10 @@ cd /opt/super-agent && ls -lt backups/ | head   # 找到备份前的那个包
 6. 生产 `--apply`；
 7. 跑第 6 节三条验证，留输出；
 8. 记档：做了什么、真实数字、回退用哪份备份。
+
+**以上八步已于 2026-11-28 全部走完，结果见第 0 节。不要再跑一遍 —— 幂等虽然成立（第二次 0 条），但重复执行只会在生产上多一次无意义的写事务。**
+
+## 10. 事后发现的两处操作细节
+
+1. **`scripts/backup.sh` 必须带 compose 文件**：脚本里写的是裸 `docker compose`，而 `docker-compose.yml` 里有 caddy 服务要求 `SITE_ADDRESS`。生产用的是 deploy 文件，所以要 `COMPOSE_FILE=docker-compose.deploy.yml ./scripts/backup.sh`，否则报 `required variable SITE_ADDRESS is missing`。
+2. **`--ids-out` 的落点**：脚本在 `--rm` 容器里跑，写 `/tmp/contact_backfill_ids.json` 会随容器销毁一起丢。要么挂一个宿主机目录进去（`-v /opt/super-agent/backups:/out -o /out/ids.json`），要么事后直接查 `contacts` 表的 id 范围。本次是在事后查出 id 2..8 并手写了回滚 SQL。
