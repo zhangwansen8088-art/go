@@ -367,9 +367,11 @@ async def receive_webhook(
         )
         # Resolve the sender to a known contact now, so the message and any
         # memory learned from it line up from the first day of a contact's life.
-        from app.contacts import contact_for_event
+        # A private stranger gets a contact on this first message; a group
+        # speaker does not (resolve returns None for a chat message).
+        from app.contacts import contact_for_event_or_create
 
-        event.contact_id = contact_for_event(session, event)
+        event.contact_id = contact_for_event_or_create(session, event)
         if media_bytes:
             from app import media_store
 
